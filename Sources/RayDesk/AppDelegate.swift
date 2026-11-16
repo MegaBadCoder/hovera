@@ -882,10 +882,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let source = scene.swapSource
         let point = CGEvent(source: nil)?.location
         let cursorScreen = point.flatMap { screenIndex(at: $0) }
-        guard scene.selectSwapTarget(target) else {
-            NSSound(named: "Tink")?.play()
-            return
-        }
+        guard scene.selectSwapTarget(target) else { return }
         let cursorUV: SIMD2<Double>? = point.flatMap { point in
             guard let cursorScreen else { return nil }
             let rect = bounds(of: cursorScreen)
@@ -900,7 +897,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mouseTap?.noteCursorMoved(to: restored)
         }
         updatePointerTargets(head: head)
-        NSSound(named: "Tink")?.play()
         log("swapped screens \((source ?? target) + 1) and \(target + 1)")
     }
 
