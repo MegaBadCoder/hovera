@@ -663,7 +663,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer.scanoutBottomToTop = scanoutBottomToTop
         renderer.showsRestIndicator = savedRestIndicator()
         log("rotational world lock: \(renderer.worldLockedPresentation ? "on" : "off")")
-        log("world lock light smoothing: \(renderer.worldLockSmoothing ? "on" : "off")")
+        let usesIMUPrediction = ReprojectionPoseSource.usesIMUPrediction(for: connectedGlassesFamily)
+        log("world lock prediction source: \(usesIMUPrediction ? "gyro" : "pose derivative")")
+        log("world lock light smoothing: \(renderer.worldLockSmoothing && !usesIMUPrediction ? "on" : "off")")
         log("adaptive vsync: \(renderer.adaptiveVSync ? "on" : "off")")
         log("world lock rest smoothing: \(renderer.restSmoothing && !renderer.adaptiveVSync ? "on" : "off") · strength \(renderer.restStrength.rawValue) · tolerance \(renderer.restTolerance) · indicator \(renderer.showsRestIndicator)")
         if let savedPrediction = UserDefaults.standard.object(forKey: "predictionMs") as? Double {
@@ -2638,8 +2640,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             picture.addItem(worldLock)
             picture.addItem(pictureStabilizationMenu())
             let lightSmoothing = menuItem(t(.menuWorldLockSmoothing), #selector(toggleWorldLockSmoothing(_:)))
-            lightSmoothing.state = savedWorldLockSmoothing() ? .on : .off
-            lightSmoothing.isEnabled = savedWorldLockedPresentation()
+            let usesIMUPrediction = ReprojectionPoseSource.usesIMUPrediction(for: menuFamily)
+            lightSmoothing.state = savedWorldLockSmoothing() && !usesIMUPrediction ? .on : .off
+            lightSmoothing.isEnabled = savedWorldLockedPresentation() && !usesIMUPrediction
             picture.addItem(lightSmoothing)
             let adaptiveVSync = menuItem(t(.menuAdaptiveVSync), #selector(toggleAdaptiveVSync(_:)))
             adaptiveVSync.state = savedAdaptiveVSync() ? .on : .off

@@ -573,8 +573,10 @@ final class Renderer: NSObject, MTKViewDelegate {
                let pose = source.sample(time) {
                 lastPredictionHorizon = pose.horizon
                 let motion = calibration.apply(to: pose.orientation)
+                let trustedWorldRate = pose.bodyAngularVelocity.map { calibration.apply(toAngularVelocity: $0, head: pose.orientation) }
                 let predicted = worldLockPrediction.predict(motion, at: CACurrentMediaTime(),
-                                                           sampleTime: pose.sampleTime, horizon: pose.horizon, smoothing: worldLockSmoothing)
+                                                           sampleTime: pose.sampleTime, horizon: pose.horizon, smoothing: worldLockSmoothing,
+                                                           worldAngularVelocity: trustedWorldRate)
                 return (predicted, motion, pose.isStable, max(0, pose.maximumPredictionHorizon - pose.horizon))
             }
             guard let pose = externalPose?(time) else { return (fallback, fallback, false, 0) }
@@ -587,8 +589,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         guard let sample = source.sample(time) else { return (fallback, fallback, false, 0) }
         lastPredictionHorizon = sample.horizon
         let motion = calibration.apply(to: sample.orientation)
+        let trustedWorldRate = sample.bodyAngularVelocity.map { calibration.apply(toAngularVelocity: $0, head: sample.orientation) }
         let predicted = worldLockPrediction.predict(motion, at: CACurrentMediaTime(),
-                                                   sampleTime: sample.sampleTime, horizon: sample.horizon, smoothing: worldLockSmoothing)
+                                                   sampleTime: sample.sampleTime, horizon: sample.horizon, smoothing: worldLockSmoothing,
+                                                   worldAngularVelocity: trustedWorldRate)
         return (predicted, motion, sample.isStable, max(0, sample.maximumPredictionHorizon - sample.horizon))
     }
 

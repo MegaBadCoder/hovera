@@ -98,6 +98,13 @@ final class VitureTracker {
         return imuSample
     }
 
+    var diagnosticIMU: (angularVelocity: SIMD3<Double>, sampleTime: Double, nativeTime: Double, arrivalTime: Double)? {
+        imuLock.lock()
+        defer { imuLock.unlock() }
+        guard let sample = imuSample else { return nil }
+        return (sample.angularVelocity, nativeToHost(sample.time), sample.time, imuArrivalTime)
+    }
+
     private init(library: VitureLibrary, device: VitureDevice, productID: Int32, productName: String?,
                  clock: @escaping () -> Double, connectionCheck: @escaping () -> Bool,
                  poseMode: ViturePoseMode, nativeToHost: @escaping (Double) -> Double) {
@@ -235,16 +242,17 @@ final class VitureTracker {
     }
 
     func poseSample(predictTime: Double = 0, extrapolate: Bool = true)
-        -> (pose: ViturePose, predictionHorizon: Double, sampleTime: Double, maximumPredictionHorizon: Double)? {
+        -> (pose: ViturePose, predictionHorizon: Double, sampleTime: Double, maximumPredictionHorizon: Double, angularVelocity: SIMD3<Double>?)? {
         lock.lock()
         defer { lock.unlock() }
         guard !stopped, let lastPose else { return nil }
         let now = clock()
-        guard usesExtrapolation, predictTime.isFinite, predictTime >= 0, let gyro = freshGyro(at: now) else { return (lastPose, 0, lastOutputTime, 0) }
+        guard usesExtrapolation, predictTime.isFinite, predictTime >= 0, let gyro = freshGyro(at: now) else { return (lastPose, 0, lastOutputTime, 0, nil) }
         let maximumHorizon = usesFusion ? min(0.05, max(0, fusion.remainingPredictionTime(at: now))) : 0.05
         let horizon = min(maximumHorizon, max(0, now - lastOutputTime) + predictTime)
-        if !extrapolate { return (lastPose, horizon, lastOutputTime, maximumHorizon) }
-        return (lastPose.extrapolated(by: horizon, rate: gyro - fusion.gyroBias), horizon, lastOutputTime + horizon, maximumHorizon)
+        let rate = gyro - fusion.gyroBias
+        if !extrapolate { return (lastPose, horizon, lastOutputTime, maximumHorizon, rate) }
+        return (lastPose.extrapolated(by: horizon, rate: rate), horizon, lastOutputTime + horizon, maximumHorizon, rate)
     }
 
     /// Запускает опрос позы в отдельном потоке.

@@ -2,24 +2,47 @@ import MetalKit
 import RayDeskCore
 import simd
 
+struct ReprojectionIMUSample {
+    let angularVelocity: SIMD3<Double>
+    let sampleTime: Double?
+    let nativeTime: Double?
+    let arrivalTime: Double?
+}
+
 struct ReprojectionPose {
     let orientation: simd_quatd
     let horizon: Double
     let isStable: Bool
     let sampleTime: Double?
     let maximumPredictionHorizon: Double
+    let imu: ReprojectionIMUSample?
+    let bodyAngularVelocity: SIMD3<Double>?
 
     init(orientation: simd_quatd, horizon: Double, isStable: Bool = true, sampleTime: Double? = nil,
-         maximumPredictionHorizon: Double = 0) {
+         maximumPredictionHorizon: Double = 0, imu: ReprojectionIMUSample? = nil,
+         bodyAngularVelocity: SIMD3<Double>? = nil) {
         self.orientation = orientation
         self.horizon = horizon
         self.isStable = isStable
         self.sampleTime = sampleTime
         self.maximumPredictionHorizon = maximumPredictionHorizon
+        self.imu = imu
+        self.bodyAngularVelocity = bodyAngularVelocity
     }
 }
 
 struct ReprojectionPoseSource {
+    static let usesVitureIMUPrediction = ProcessInfo.processInfo.environment["HOVERA_VITURE_IMU_PREDICTION"] == "1"
+    static let usesRayNeoIMUPrediction = ProcessInfo.processInfo.environment["HOVERA_RAYNEO_IMU_PREDICTION"] == "1"
+
+    static func usesIMUPrediction(for family: GlassesDisplayFamily?) -> Bool {
+        switch family {
+        case .some(.viture): usesVitureIMUPrediction
+        case .some(.rayNeo): usesRayNeoIMUPrediction
+        case .none: false
+        }
+    }
+
     let external: Bool
     let predictsFromOrientation: Bool
     let sample: (Double) -> ReprojectionPose?
@@ -37,19 +60,27 @@ struct ReprojectionPoseSource {
             let ahead = max(0, min(0.05, time - clock()))
             guard let pose = tracker.poseSample(predictTime: ahead, extrapolate: false) else { return nil }
             let recent = (-0.005..<0.1).contains(clock() - pose.sampleTime)
+            let imu = CompensationTrace.active == nil ? nil : tracker.diagnosticIMU
             return ReprojectionPose(orientation: pose.pose.orientation, horizon: pose.predictionHorizon,
                                     isStable: pose.pose.isStable && recent, sampleTime: pose.sampleTime,
-                                    maximumPredictionHorizon: pose.maximumPredictionHorizon)
+                                    maximumPredictionHorizon: pose.maximumPredictionHorizon,
+                                    imu: imu.map { ReprojectionIMUSample(angularVelocity: $0.angularVelocity, sampleTime: $0.sampleTime,
+                                                                       nativeTime: $0.nativeTime, arrivalTime: $0.arrivalTime) },
+                                    bodyAngularVelocity: usesVitureIMUPrediction && pose.pose.isStable && recent ? pose.angularVelocity : nil)
         }
     }
 
-    static func rayNeo(_ filter: OrientationFilter, bias: Double, limit: Double, fallback: Double) -> Self {
+    static func rayNeo(_ filter: OrientationFilter, bias: Double, limit: Double, fallback: Double,
+                       useIMUPrediction: Bool = usesRayNeoIMUPrediction) -> Self {
         Self(external: false, predictsFromOrientation: true) { time in
             let pose = filter.prediction(at: time, bias: bias, limit: limit, fallback: fallback, extrapolate: false)
             let recent = pose.sampleTime.map { (-0.005..<0.1).contains(time - $0) } ?? false
             return ReprojectionPose(orientation: pose.orientation, horizon: pose.horizon,
                                     isStable: pose.isReady && recent, sampleTime: pose.sampleTime,
-                                    maximumPredictionHorizon: max(0, limit))
+                                    maximumPredictionHorizon: max(0, limit),
+                                    imu: ReprojectionIMUSample(angularVelocity: pose.angularVelocity, sampleTime: pose.sampleTime,
+                                                              nativeTime: nil, arrivalTime: nil),
+                                    bodyAngularVelocity: useIMUPrediction && pose.isReady && recent ? pose.angularVelocity : nil)
         }
     }
 }
@@ -158,6 +189,17 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
         var result = state
         result.outstandingGPUCommands = inFlight
         return result
+    }
+
+    static func observePresentation(clock: AdaptivePresentationClock, pacer: PresentationFramePacer,
+                                    now: Double, displayTarget: Double, presented: Double,
+                                    synchronized: Bool, adaptiveVSync: Bool) -> PresentationFramePacer.Snapshot? {
+        clock.observe(now: now, displayTarget: displayTarget, presented: presented, synchronized: synchronized)
+        if adaptiveVSync {
+            pacer.observe(renderStart: now, presented: presented, now: CACurrentMediaTime())
+            return pacer.snapshot
+        }
+        return nil
     }
 
     func use(_ pool: ReprojectionFramePool?) {
@@ -287,9 +329,12 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
             let frameClock = presentationClock
             let framePacer = presentationPacer
             let synchronizedTarget = max(now, update.targetPresentationTimestamp)
-            var poseTargetTime = frame.adaptiveVSync ? now : synchronizedTarget
+            var poseTargetTime = frame.adaptiveVSync ? now
+                : frameClock.targetTime(now: now, displayTarget: synchronizedTarget, synchronized: originalDisplaySyncEnabled)
             var pose = frame.worldLocked ? frame.source.sample(poseTargetTime) : nil
             var head = frame.orientation
+            var rawHead = head
+            var trustedWorldRate: SIMD3<Double>?
             if frame.worldLocked {
                 if let pose { lastOrientation = frame.calibration.apply(to: pose.orientation) }
                 head = lastOrientation ?? frame.orientation
@@ -309,9 +354,13 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
                         lastOrientation = head
                     }
                 }
+                rawHead = head
                 if frame.source.predictsFromOrientation {
+                    trustedWorldRate = pose.flatMap { sample in
+                        sample.bodyAngularVelocity.map { frame.calibration.apply(toAngularVelocity: $0, head: sample.orientation) }
+                    }
                     head = worldLockPrediction.predict(head, at: now, sampleTime: pose?.sampleTime, horizon: pose?.horizon ?? 0,
-                                                       smoothing: frame.smoothing)
+                                                       smoothing: frame.smoothing, worldAngularVelocity: trustedWorldRate)
                 } else if frame.smoothing && !frame.adaptiveVSync {
                     let dt = lastSampleTime.map { now - $0 } ?? 0
                     if dt > 0.1 { stabilizer = .worldLocked }
@@ -367,6 +416,28 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
                 let submittedDisplaySync = outputLayer?.displaySyncEnabled ?? requestedDisplaySync
                 let timingID = timings.begin(cpuStart: now, committed: CACurrentMediaTime(),
                                              sourceTime: pose?.sampleTime, synchronized: submittedDisplaySync)
+                let trace = CompensationTrace.active
+                let traceValues = trace.map { _ -> [Double] in
+                    var values: [Double] = [now, pose?.sampleTime ?? .nan, poseTargetTime,
+                                  pose?.horizon ?? 0, pose?.maximumPredictionHorizon ?? 0,
+                                  pose?.isStable == true ? 1 : 0, Double(frame.epoch),
+                                  submittedDisplaySync ? 1 : 0, adaptiveVSync ? 1 : 0,
+                                  restStabilizing ? 1 : 0, restCorrection, scanout.duration,
+                                  frame.scanoutBottomToTop ? 1 : 0, Double(frame.verticalFOV),
+                                  Double(target.displaySize.x), Double(target.displaySize.y),
+                                  frame.position.x, frame.position.y, frame.position.z]
+                    for quaternion in [rawHead, displayHead, scanout.top, scanout.bottom] {
+                        values.append(contentsOf: [quaternion.vector.x, quaternion.vector.y, quaternion.vector.z, quaternion.vector.w])
+                    }
+                    let omega = worldLockPrediction.predictionAngularVelocity
+                    values.append(contentsOf: [omega.x, omega.y, omega.z, frame.created])
+                    let imu = pose?.imu
+                    values.append(contentsOf: [imu?.angularVelocity.x ?? .nan, imu?.angularVelocity.y ?? .nan,
+                                               imu?.angularVelocity.z ?? .nan, imu?.sampleTime ?? .nan,
+                                               imu?.nativeTime ?? .nan, imu?.arrivalTime ?? .nan])
+                    values.append(trustedWorldRate == nil ? 0 : 1)
+                    return values
+                }
                 lock.lock()
                 state.adaptiveVSync = adaptiveVSync
                 state.submittedEpoch = frame.epoch
@@ -390,17 +461,19 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
                 }
                 update.drawable.addPresentedHandler { [self] drawable in
                     timings.presented(timingID, at: drawable.presentedTime)
+                    if let trace, let traceValues {
+                        trace.record(traceValues + [drawable.presentedTime])
+                    }
                     lock.lock()
                     defer { lock.unlock() }
                     let time = drawable.presentedTime
                     guard time > 0 else { state.dropped += 1; return }
                     guard pool === currentPool else { return }
                     guard state.submittedEpoch == frame.epoch else { return }
-                    if adaptiveVSync {
-                        frameClock.observe(now: now, displayTarget: synchronizedTarget, presented: time,
-                                           synchronized: submittedDisplaySync)
-                        framePacer.observe(renderStart: now, presented: time, now: CACurrentMediaTime())
-                        state.pacing = framePacer.snapshot
+                    if let pacing = Self.observePresentation(clock: frameClock, pacer: framePacer,
+                                                            now: now, displayTarget: synchronizedTarget, presented: time,
+                                                            synchronized: submittedDisplaySync, adaptiveVSync: adaptiveVSync) {
+                        state.pacing = pacing
                     }
                     state.presented += 1
                     if state.lastPresentedTime > 0 {

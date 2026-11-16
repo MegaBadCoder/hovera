@@ -1,6 +1,6 @@
 import simd
 
-/// Предсказывает ориентацию по скорости между кадрами, сохраняя текущую позу без сглаживания.
+/// Предсказывает ориентацию по мировой угловой скорости, сохраняя текущую позу без сглаживания.
 public struct WorldLockPrediction {
     private var previousOrientation: simd_quatd?
     private var previousTime: Double?
@@ -9,7 +9,7 @@ public struct WorldLockPrediction {
 
     public init() {}
 
-    /// Последняя оценка мировой угловой скорости, рад/с; обнуляется при недостоверном времени или паузе.
+    /// Последняя переданная или оценённая мировая угловая скорость, рад/с; обнуляется при недостоверном времени или паузе.
     public var predictionAngularVelocity: SIMD3<Double> { angularVelocity }
 
     /// Возвращает ориентацию голова→мир на заданный горизонт от текущей позы.
@@ -18,10 +18,12 @@ public struct WorldLockPrediction {
     ///   - time: монотонное время обновления перепроекции в секундах.
     ///   - sampleTime: время исходной позы в той же шкале; `nil` использует время перепроекции.
     ///   - horizon: неотрицательный горизонт прогноза в секундах.
-    ///   - smoothing: применять к скорости формулу `0,4 × новая + 0,6 × предыдущая`.
+    ///   - smoothing: применять к оценённой между позами скорости формулу `0,4 × новая + 0,6 × предыдущая`.
+    ///   - worldAngularVelocity: доверенная мировая угловая скорость в рад/с, используемая без сглаживания; `nil` или нечисловые компоненты включают оценку между позами.
     /// - Returns: текущая ориентация с прогнозом; после паузы от 100 мс прогноз обнуляется.
     public mutating func predict(_ orientation: simd_quatd, at time: Double, sampleTime: Double? = nil,
-                                 horizon: Double, smoothing: Bool = true) -> simd_quatd {
+                                 horizon: Double, smoothing: Bool = true,
+                                 worldAngularVelocity: SIMD3<Double>? = nil) -> simd_quatd {
         let readTime = time
         let time = sampleTime ?? readTime
         defer { previousReadTime = readTime }
@@ -31,6 +33,13 @@ public struct WorldLockPrediction {
             previousTime = time
             angularVelocity = .zero
             return orientation
+        }
+        if let worldAngularVelocity, worldAngularVelocity.x.isFinite,
+           worldAngularVelocity.y.isFinite, worldAngularVelocity.z.isFinite {
+            angularVelocity = worldAngularVelocity
+            previousOrientation = orientation
+            previousTime = time
+            return extrapolated(orientation, horizon: horizon)
         }
         if time == previousTime {
             if let previousOrientation, abs(simd_dot(previousOrientation.vector, orientation.vector)) < 1 - 1e-12 {
