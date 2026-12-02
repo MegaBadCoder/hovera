@@ -26,7 +26,7 @@ final class VirtualScreen {
         descriptor.maxPixelsHigh = UInt32(pixelHeight)
         descriptor.sizeInMillimeters = CGSize(width: 600, height: 600 * Double(pointHeight) / Double(pointWidth))
         descriptor.vendorID = Self.vendorID
-        descriptor.productID = 0x0001
+        descriptor.productID = UInt32(index + 1)
         descriptor.serialNum = serialNumber
         display = CGVirtualDisplay(descriptor: descriptor)
 

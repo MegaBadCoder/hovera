@@ -32,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var terminating = false
     private var slots: [ScreenSlot] = []
     private var window: NSWindow?
+    private var showsGlassesWindow = true
     private var glassesView: MTKView?
     private var frameLink: CADisplayLink?
     /// Сколько кадров пришло без заявленного времени от дисплейного линка.
@@ -236,6 +237,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 startCalibrationSession()
             }
         } catch GlassesError.screenMissing {
+            if attempt == 4, releasePanelIfRayNeoDisappeared() {
+                return
+            }
             guard attempt < Self.glassesWaitAttempts else {
                 fail(t(.alertGlassesMissing))
                 NSApp.terminate(nil)
@@ -687,8 +691,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.enableSetNeedsDisplay = false
         window.contentView = view
         glassesView = view
-        window.orderFrontRegardless()
         self.window = window
+        fitWindowToGlasses()
         self.renderer?.stopIndependentReprojection()
         self.renderer = renderer
         if viture != nil {
@@ -801,12 +805,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func fitWindowToGlasses() {
-        guard let window, let screen = glassesScreen(), window.frame != screen.frame else { return }
-        window.setFrame(screen.frame, display: true)
+        guard let window else { return }
+        guard showsGlassesWindow, let screen = glassesScreen() else {
+            if window.isVisible { window.orderOut(nil) }
+            return
+        }
+        if window.frame != screen.frame { window.setFrame(screen.frame, display: true) }
+        guard window.screen?.displayID == screen.displayID else {
+            window.orderOut(nil)
+            return
+        }
+        if !window.isVisible { window.orderFrontRegardless() }
     }
 
     private func watchRendering() {
-        guard window != nil, glassesScreen() != nil else { return }
+        fitWindowToGlasses()
+        guard window?.isVisible == true else { return }
         let silent = CACurrentMediaTime() - lastRenderedFrame
         guard silent > 1 else {
             if renderStalled { log("render resumed") }
@@ -815,7 +829,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if !renderStalled { log(String(format: "render stalled for %.1f s, restarting the display link", silent)) }
         renderStalled = true
-        fitWindowToGlasses()
         restartFrameLink()
     }
 
@@ -1038,6 +1051,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer?.slots = slots
         saveScene()
         arrangeDisplays()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak slot] in
+            guard let self, let slot, slots.last === slot else { return }
+            if releasePanelIfRayNeoDisappeared() {
+                log("RayNeo: reverted virtual display that displaced the glasses")
+            }
+        }
+    }
+
+    private func releasePanelIfRayNeoDisappeared() -> Bool {
+        guard slots.count >= 3, imu?.isConnected == true, glassesScreen() == nil,
+              slots.allSatisfy({ CGDisplayIsActive($0.displayID) != 0 }) else { return false }
+        removeScreen()
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.activates = false
+        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
+            DispatchQueue.main.async {
+                if let error {
+                    self.fail(error.localizedDescription)
+                } else {
+                    NSApp.terminate(nil)
+                }
+            }
+        }
+        return true
     }
 
     @objc private func removeScreen() {
@@ -2350,8 +2388,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         fovValueLabel?.stringValue = String(format: "%.1f°", value)
     }
     @objc private func toggleWindow() {
-        guard let window else { return }
-        window.isVisible ? window.orderOut(nil) : window.orderFrontRegardless()
+        guard window != nil else { return }
+        showsGlassesWindow.toggle()
+        fitWindowToGlasses()
         syncCameraCentering()
     }
 
