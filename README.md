@@ -51,12 +51,20 @@ The app is not notarized yet, so macOS blocks the first launch: open it once, th
 
 ```bash
 ./build.sh
-open RayDesk.app
+open /Applications/RayDesk.app
 ```
 
 Grant **Screen Recording** (to show the monitors) and **Accessibility** (to drag screens and move the cursor) when macOS asks. Log: `~/Library/Logs/RayDesk.log`. Tests: `swift test`.
 
 The build is signed with your first "Apple Development" identity if you have one, otherwise ad hoc. An unsigned or ad-hoc build loses the Screen Recording permission after every rebuild.
+
+The script verifies the signature before swapping apps and keeps the previous version alongside the new one with a `.previous.<timestamp>` suffix. To test a build separately, run `APP_BUNDLE="$PWD/.build/preview/RayDesk.app" ./build.sh`.
+
+### If the glasses are connected but panels are missing
+
+Open the app menu to see whether Hovera is waiting for the display, tracking data, panel capture or frame presentation. Check Screen Recording access and both SDK libraries for [VITURE](docs/viture.md). macOS can detect the display even if the tracking SDK fails to start.
+
+If the connection drops, Hovera uncovers the MacBook display and suspends gaze-based cursor movement. A sustained disconnect releases virtual displays. Hovera restores panel geometry on reconnection, though macOS may move application windows. Look for `session`, `RayNeo:` and `VITURE:` in the log. The previous log is kept as `RayDesk.log.1`.
 
 ## Controls
 
