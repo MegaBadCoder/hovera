@@ -9,11 +9,12 @@ final class ScreenSlot {
     var seenGeneration = 0
     var texture: MTLTexture?
     private var cached: CGDirectDisplayID?
-    private(set) var showsLiveFrame = true
+    var showsLiveFrame: Bool { hasLiveCapture }
 
-    /// Тишина дольше этого порога означает, что кадр на панели уже не соответствует
-    /// содержимому дисплея. Порог с запасом перекрывает штатные паузы захвата: дисплей
-    /// не перерисовывается, пока на нём ничего не меняется, и короткие паузы — норма.
+    /// Есть ли полный кадр от текущего потока захвата.
+    var hasLiveCapture: Bool { capture.hasLiveCapture }
+
+    /// Минимальная пауза между кадрами для диагностики, в секундах.
     static let stallThreshold: TimeInterval = 0.8
 
     /// Сколько панель молчит прямо сейчас, если молчит дольше порога.
@@ -56,12 +57,8 @@ final class ScreenSlot {
         capture.stop()
     }
 
-    /// Отмечает, пришёл ли на этом кадре свежий захват.
-    ///
-    /// - Returns: `true`, если показывать панель можно: либо кадр только что обновился,
-    ///   либо захват молчит не дольше `stallThreshold`.
+    /// Возвращает готовность текущего потока захвата к показу.
     func noteFrameArrived() -> Bool {
-        showsLiveFrame = (capture.silentFor ?? 0) <= Self.stallThreshold
-        return showsLiveFrame
+        showsLiveFrame
     }
 }
