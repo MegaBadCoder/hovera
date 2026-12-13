@@ -155,7 +155,10 @@ public enum UIString: CaseIterable {
 
     case alertGlassesMissing
     case alertMetalFailed
-    case alertScreenRecording
+    case sessionNeedsScreenAccess
+    case menuRequestScreenAccess
+    case menuScreenAccessSettings
+    case menuAccessibilitySettings
     case alertCaptureFailed
     case alertMouseTapFailed
     case alertCompassCalibrationFailed
@@ -309,7 +312,7 @@ public enum UIString: CaseIterable {
         case .statusVitureNoPose: "VITURE · SDK не отдаёт позу · взгляд %.0f° / %.0f° · экранов %d · FOV %.1f°"
         case .statusVitureNoTracker: "VITURE · трекер не запущен · взгляд %.0f° / %.0f° · экранов %d · FOV %.1f°"
         case .mouseTapChecking: "Перетаскивание мышью: проверка разрешений…"
-        case .mouseTapNeedsAccessibility: "Перетаскивание мышью: нужно разрешение «Универсальный доступ»"
+        case .mouseTapNeedsAccessibility: "Разрешить управление мышью…"
         case .mouseTapRunning: "⌃⌥ + тащить — двигать экран, ⌃⌥ + скролл — ближе/дальше"
 
         case .menuScreens: "Экраны"
@@ -445,7 +448,10 @@ public enum UIString: CaseIterable {
 
         case .alertGlassesMissing: "Очки не найдены среди дисплеев. Подключите RayNeo и перезапустите."
         case .alertMetalFailed: "Не удалось запустить Metal: %@"
-        case .alertScreenRecording: "Нужно разрешение на запись экрана.\n\nСистемные настройки → Конфиденциальность и безопасность → Запись экрана и системного звука → включите Hovera, затем перезапустите Hovera.\n\nПока в очках будет серый прямоугольник вместо экрана."
+        case .sessionNeedsScreenAccess: "Для показа панелей нужна запись экрана"
+        case .menuRequestScreenAccess: "Разрешить запись экрана…"
+        case .menuScreenAccessSettings: "Открыть настройки записи экрана…"
+        case .menuAccessibilitySettings: "Открыть настройки универсального доступа…"
         case .alertCaptureFailed: "Захват экрана %d не запустился: %@"
         case .alertMouseTapFailed: "Не удалось создать перехватчик событий мыши (CGEvent.tapCreate вернул nil)."
         case .alertCompassCalibrationFailed: "Калибровка компаса: %@"
@@ -590,7 +596,7 @@ public enum UIString: CaseIterable {
         case .statusVitureNoPose: "VITURE · the SDK is not returning a pose · gaze %.0f° / %.0f° · screens %d · FOV %.1f°"
         case .statusVitureNoTracker: "VITURE · tracker is not running · gaze %.0f° / %.0f° · screens %d · FOV %.1f°"
         case .mouseTapChecking: "Mouse dragging: checking permissions…"
-        case .mouseTapNeedsAccessibility: "Mouse dragging: Accessibility permission required"
+        case .mouseTapNeedsAccessibility: "Allow mouse control…"
         case .mouseTapRunning: "⌃⌥ + drag — move a screen, ⌃⌥ + scroll — closer / further"
 
         case .menuScreens: "Screens"
@@ -726,7 +732,10 @@ public enum UIString: CaseIterable {
 
         case .alertGlassesMissing: "No glasses found among the displays. Connect RayNeo and restart."
         case .alertMetalFailed: "Could not start Metal: %@"
-        case .alertScreenRecording: "Screen Recording permission is required.\n\nSystem Settings → Privacy & Security → Screen & System Audio Recording → turn on Hovera, then restart Hovera.\n\nUntil then the glasses show a grey rectangle instead of the screen."
+        case .sessionNeedsScreenAccess: "Screen Recording is required to show panels"
+        case .menuRequestScreenAccess: "Allow Screen Recording…"
+        case .menuScreenAccessSettings: "Open Screen Recording Settings…"
+        case .menuAccessibilitySettings: "Open Accessibility Settings…"
         case .alertCaptureFailed: "Screen %d capture did not start: %@"
         case .alertMouseTapFailed: "Could not create the mouse event tap (CGEvent.tapCreate returned nil)."
         case .alertCompassCalibrationFailed: "Compass calibration: %@"

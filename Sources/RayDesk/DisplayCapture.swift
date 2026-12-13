@@ -206,6 +206,7 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private static func findDisplay(_ displayID: CGDirectDisplayID) async throws -> SCDisplay {
         for _ in 0..<40 {
             try Task.checkCancellation()
+            guard CGPreflightScreenCaptureAccess() else { throw CaptureError.accessDenied }
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
             if let display = content.displays.first(where: { $0.displayID == displayID }) { return display }
             try await Task.sleep(for: .milliseconds(100))
@@ -302,5 +303,5 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         handleFailure(attempt, because: .streamError, error: error)
     }
 
-    enum CaptureError: Error { case displayNotFound, firstFrameTimeout }
+    enum CaptureError: Error { case displayNotFound, firstFrameTimeout, accessDenied }
 }

@@ -56,7 +56,7 @@ The app is not notarized yet. If macOS blocks the first launch, open it once, th
 open /Applications/Hovera.app
 ```
 
-Grant **Screen Recording** (to show the monitors) and **Accessibility** (to drag screens and move the cursor) when macOS asks. **Camera** access is needed for the optional camera tracking features. Log: `~/Library/Logs/RayDesk.log`. Tests: `swift test`.
+Choose **Allow Screen Recording…** in the glasses menu to show virtual panels. For screen dragging and cursor control, choose **Allow mouse control…** and enable Accessibility. **Camera** access is needed for the optional camera tracking features. Log: `~/Library/Logs/RayDesk.log`. Tests: `swift test`.
 
 Building VITURE support requires the macOS arm64 XR Glasses SDK from the [official developer portal](https://www.viture.com/developer). Put `libglasses.dylib` and `libcarina_vio.dylib` in `Vendor/viture/aarch64`, or set `VITURE_SDK_DIR` to their directory before running `build.sh`. The SDK binaries are not stored in Git. See [VITURE setup](docs/viture.md).
 
@@ -64,7 +64,7 @@ Close SpaceWalker and other applications using the glasses tracker before runnin
 
 The build is signed with your first "Apple Development" identity if you have one, otherwise ad hoc. An unsigned or ad-hoc build loses the Screen Recording permission after every rebuild.
 
-The script verifies the signature before swapping apps and keeps the previous version alongside the new one with a `.previous.<timestamp>` suffix. To test a build separately, run `APP_BUNDLE="$PWD/.build/preview/Hovera.app" ./build.sh`.
+The script verifies the signature before swapping apps and keeps the previous version alongside the new one with a `.previous.<timestamp>` suffix. For hardware testing, run `HOVERA_PREVIEW=1 ./build.sh`. The separate `/Applications/Hovera Preview.app` has its own macOS permissions. Quit Hovera before launching Preview.
 
 ### If the glasses are connected but panels are missing
 

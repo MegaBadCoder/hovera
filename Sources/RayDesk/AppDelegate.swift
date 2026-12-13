@@ -33,7 +33,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var slots: [ScreenSlot] = []
     private var readiness = SessionReadiness.waiting
     private var deferredPanels: [ScreenPose] = []
-    private var capturePermissionPending = false
+    var screenAccess = DesktopPermission.screenRecording()
+    var accessibilityAccess = DesktopPermission.accessibility()
+    private let screenAccessItem = NSMenuItem()
     private var presentationRate = 0
     private var panelRecovery = PanelRecovery()
     private var canRemovePanel: Bool {
@@ -166,15 +168,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static let glassesWaitLogEvery = 20
 
     private func waitForGlasses(attempt: Int) {
-        if glassesScreen()?.displayID != nil {
-            if attempt > 0 { log("glasses screen appeared after \(attempt) checks") }
+        guard !terminating else { return }
+        let connected = glassesScreen()?.displayID != nil
+        let allowed = refreshScreenAccess()
+        if connected && allowed {
+            if attempt > 0 { log("glasses display and capture permission available after \(attempt) checks") }
             start()
             return
         }
+        statusLine.title = t(connected ? .sessionNeedsScreenAccess : .sessionWaiting)
         if attempt == 0 {
-            log("glasses screen missing: waiting for it in the background")
+            log(connected ? "screen capture: waiting for permission" : "glasses screen missing: waiting for it in the background")
         }
-        if attempt > 0, attempt % Self.glassesWaitLogEvery == 0 {
+        if !connected, attempt > 0, attempt % Self.glassesWaitLogEvery == 0 {
             log("glasses screen still missing after \(Int(Double(attempt) * Self.glassesWaitStep)) s, still waiting")
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.glassesWaitStep) { [weak self] in
@@ -269,7 +275,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// экраны, вместе они отбирают место у очков, экран очков выпадает и панели пропадают.
     private func runningInstanceOtherThanMe() -> NSRunningApplication? {
         guard let id = Bundle.main.bundleIdentifier else { return nil }
-        return NSRunningApplication.runningApplications(withBundleIdentifier: id)
+        let ids = ["local.raydesk", "local.raydesk.preview"]
+        return (ids.contains(id) ? ids : [id]).flatMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0) }
             .first { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
     }
 
@@ -423,15 +430,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log("primary screen: \(primaryVirtualIndex.map { "panel \($0 + 1)" } ?? "MacBook"), main now \(CGMainDisplayID())")
     }
 
-    private func startCaptures() {
-        if !CGPreflightScreenCaptureAccess() {
-            log("screen capture: not granted, requesting")
-            capturePermissionPending = !CGRequestScreenCaptureAccess()
-            if capturePermissionPending {
-                fail(t(.alertScreenRecording))
-                return
-            }
+    @discardableResult
+    private func refreshScreenAccess() -> Bool {
+        let granted = screenAccess.isGranted()
+        if screenAccessItem.isHidden != granted { screenAccessItem.isHidden = granted }
+        if !granted {
+            let title = t(screenAccess.didRequest ? .menuScreenAccessSettings : .menuRequestScreenAccess)
+            if screenAccessItem.title != title { screenAccessItem.title = title }
         }
+        return granted
+    }
+
+    @objc private func selectScreenAccess() {
+        screenAccess.select()
+        refreshScreenAccess()
+    }
+
+    @objc private func selectAccessibility() {
+        accessibilityAccess.select()
+        refreshMouseTapLine()
+    }
+
+    private func startCaptures() {
+        guard refreshScreenAccess() else { return }
         for slot in slots { startCapture(slot) }
     }
 
@@ -784,9 +805,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// После пробуждения дисплей очков может вернуться позже остальных: ждём его и пересобираем окно.
     private func handleWake() {
         transition(to: .waiting)
-        if renderer != nil, !capturePermissionPending, CGPreflightScreenCaptureAccess() {
-            for slot in slots { startCapture(slot) }
-        }
+        if renderer != nil { startCaptures() }
         log("wake: screens \(screensDescription())")
         vitureGeneration += 1
         if let viture { stopVitureTracking(viture) }
@@ -871,6 +890,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !terminating else { return }
         let visible = glassesScreen() != nil
         if !visible { transition(to: .waiting) }
+        guard refreshScreenAccess() else {
+            transition(to: .waiting)
+            if !slots.isEmpty { suspendPanels() }
+            return
+        }
         switch panelRecovery.update(visible: visible, rayNeo: imu?.hasFreshSamples == true,
                                     count: slots.count, at: CACurrentMediaTime()) {
         case .yieldLast: releasePanelIfRayNeoDisappeared()
@@ -882,10 +906,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               window?.screen?.displayID == screen.displayID else {
             transition(to: .waiting)
             return
-        }
-        if capturePermissionPending, CGPreflightScreenCaptureAccess() {
-            capturePermissionPending = false
-            startCaptures()
         }
         resumePresentation()
         let state = renderer?.independentReprojection?.snapshot
@@ -916,7 +936,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer?.slots = slots
         arrangeDisplays()
         if renderer != nil {
-            if !capturePermissionPending { startCaptures() }
+            startCaptures()
             screenParametersSettled()
         }
         log("session: restored virtual displays")
@@ -1201,7 +1221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func addScreen() {
-        guard canEditPanels, scene.addScreen(head: head) else {
+        guard canEditPanels, refreshScreenAccess(), scene.addScreen(head: head) else {
             log("add screen: already at maximum")
             return
         }
@@ -1502,7 +1522,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try await recorder.stop()
                     log("glasses recording saved: \(recorder.fileURL?.path ?? "")")
                 } else {
-                    guard let glassesID = glassesScreen()?.displayID else { return }
+                    guard refreshScreenAccess(), let glassesID = glassesScreen()?.displayID else { return }
                     let url = try await recorder.start(displayID: glassesID)
                     log("glasses recording started: \(url.path)")
                 }
@@ -2657,6 +2677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func buildMenu() -> NSMenu {
         statusLine.menu?.removeItem(statusLine)
         mouseTapLine.menu?.removeItem(mouseTapLine)
+        screenAccessItem.menu?.removeItem(screenAccessItem)
         rayNeoMenuItems = []
         vitureMenuItems = []
         calibrationMenuItems = []
@@ -2664,6 +2685,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusLine.title = statusText.isEmpty ? t(.statusStarting) : statusText
         refreshMouseTapLine()
         menu.addItem(statusLine)
+        screenAccessItem.target = self
+        screenAccessItem.action = #selector(selectScreenAccess)
+        refreshScreenAccess()
+        menu.addItem(screenAccessItem)
         menu.addItem(.separator())
         menu.addItem(screensMenu())
         menu.addItem(centreHeadingMenu())
@@ -3112,7 +3137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             refreshRayNeoStatus()
         }
         switch readiness {
-        case .waiting: statusLine.title = t(.sessionWaiting)
+        case .waiting: statusLine.title = t(screenAccessItem.isHidden ? .sessionWaiting : .sessionNeedsScreenAccess)
         case .tracking: statusLine.title = t(.sessionTracking)
         case .capturing: statusLine.title = t(.sessionCapturing)
         case .presenting: statusLine.title = t(.sessionPresenting)
@@ -3177,23 +3202,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshMouseTapLine() {
+        mouseTapLine.target = self
+        mouseTapLine.action = mouseTapState == .needsAccessibility ? #selector(selectAccessibility) : nil
         switch mouseTapState {
         case .checking: mouseTapLine.title = t(.mouseTapChecking)
-        case .needsAccessibility: mouseTapLine.title = t(.mouseTapNeedsAccessibility)
+        case .needsAccessibility: mouseTapLine.title = t(accessibilityAccess.didRequest ? .menuAccessibilitySettings : .mouseTapNeedsAccessibility)
         case .running: mouseTapLine.title = t(.mouseTapRunning)
         }
     }
 
-    private func setupMouseTap() {
-        let trusted = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary)
-        if trusted {
+    func setupMouseTap() {
+        if accessibilityAccess.isGranted() {
             startMouseTap()
         } else {
             mouseTapState = .needsAccessibility
             refreshMouseTapLine()
             log("accessibility: not trusted, waiting for permission")
-            accessibilityTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                guard let self, AXIsProcessTrusted() else { return }
+            accessibilityTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] timer in
+                guard let self else { timer.invalidate(); return }
+                guard accessibilityAccess.isGranted() else { return }
                 accessibilityTimer?.invalidate()
                 accessibilityTimer = nil
                 startMouseTap()

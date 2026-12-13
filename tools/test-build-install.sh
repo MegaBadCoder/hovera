@@ -187,6 +187,27 @@ else
   show_log
 fi
 
+fixture preview
+app="$install_root/Hovera Preview.app"
+app_bundle=$app
+if HOVERA_PREVIEW=1 run_build; then
+  check "отдельное имя Preview" test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = "Hovera Preview"
+  check "отдельный идентификатор Preview" test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = local.raydesk.preview
+  check "подпись Preview проверена" signed "$app"
+else
+  ko "preview: не удалось собрать Preview"
+  show_log
+fi
+
+fixture preview-keeps-stable
+seed_old_app
+if HOVERA_PREVIEW=1 run_build_failing; then
+  check "Preview не заменяет основную сборку" exists "$app/Contents/Resources/seed.txt"
+  check "сборка не запускалась" missing "$case_dir/scratch"
+else
+  ko "preview: удалось заменить основную сборку"
+fi
+
 fixture upgrade-keeps-old
 seed_old_app
 if run_build; then

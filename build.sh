@@ -4,6 +4,7 @@
 # Существующее приложение заменяется атомарным обменом renamex_np(RENAME_SWAP),
 # прежняя сборка получает рядом имя <APP_BUNDLE>.previous.<время> и сохраняется.
 # Переменные окружения:
+#   HOVERA_PREVIEW — значение 1 собирает Hovera Preview.app с отдельным идентификатором.
 #   APP_BUNDLE — путь установки, по умолчанию /Applications/Hovera.app.
 #   APP_BUNDLE_ROOT — если задан, установка разрешена только внутри него.
 #   SIGN_IDENTITY — идентичность codesign; по умолчанию первая «Apple Development»,
@@ -20,7 +21,16 @@ BUNDLE_ID=local.raydesk
 
 fail() { print -u2 "Ошибка: $*"; exit 1 }
 
-APP=${APP_BUNDLE:-/Applications/Hovera.app}
+APP_NAME=Hovera
+case ${HOVERA_PREVIEW:-0} in
+  0) ;;
+  1) APP_NAME="Hovera Preview"; BUNDLE_ID=local.raydesk.preview ;;
+  *) fail "HOVERA_PREVIEW должен быть 0 или 1" ;;
+esac
+APP=${APP_BUNDLE:-/Applications/$APP_NAME.app}
+if [[ "$BUNDLE_ID" == local.raydesk.preview && "${APP:A}" == /Applications/Hovera.app ]]; then
+  fail "Preview нельзя установить вместо основной Hovera"
+fi
 SCRATCH=${SCRATCH_PATH:-.build}
 COREML_COMPILER=${COREML_COMPILER:-xcrun coremlcompiler}
 BUILD_CMD=${BUILD_CMD:-}
@@ -121,13 +131,13 @@ cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleName</key><string>Hovera</string>
-  <key>CFBundleDisplayName</key><string>Hovera</string>
+  <key>CFBundleName</key><string>$APP_NAME</string>
+  <key>CFBundleDisplayName</key><string>$APP_NAME</string>
   <key>CFBundleExecutable</key><string>Hovera</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleShortVersionString</key><string>0.4.3</string>
-  <key>CFBundleVersion</key><string>8</string>
+  <key>CFBundleVersion</key><string>9</string>
   <key>LSEnvironment</key>
   <dict>
     <key>HOVERA_VITURE_IMU_PREDICTION</key><string>1</string>
@@ -135,8 +145,8 @@ cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
   </dict>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSScreenCaptureUsageDescription</key><string>Hovera shows a virtual monitor in the glasses.</string>
-  <key>NSCameraUsageDescription</key><string>Hovera tells from the camera where your head is, so the screens stay in place. Frames are not saved.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>$APP_NAME shows a virtual monitor in the glasses.</string>
+  <key>NSCameraUsageDescription</key><string>$APP_NAME tells from the camera where your head is, so the screens stay in place. Frames are not saved.</string>
 </dict>
 </plist>
 PLIST
@@ -144,12 +154,12 @@ PLIST
 # Тексты разрешений система берёт из своей локализации, а не из выбранного в приложении языка.
 mkdir -p "$STAGED_APP/Contents/Resources/en.lproj" "$STAGED_APP/Contents/Resources/ru.lproj"
 cat > "$STAGED_APP/Contents/Resources/en.lproj/InfoPlist.strings" <<STRINGS
-"NSScreenCaptureUsageDescription" = "Hovera shows a virtual monitor in the glasses.";
-"NSCameraUsageDescription" = "Hovera tells from the camera where your head is, so the screens stay in place. Frames are not saved.";
+"NSScreenCaptureUsageDescription" = "$APP_NAME shows a virtual monitor in the glasses.";
+"NSCameraUsageDescription" = "$APP_NAME tells from the camera where your head is, so the screens stay in place. Frames are not saved.";
 STRINGS
 cat > "$STAGED_APP/Contents/Resources/ru.lproj/InfoPlist.strings" <<STRINGS
-"NSScreenCaptureUsageDescription" = "Hovera показывает виртуальный монитор в очках.";
-"NSCameraUsageDescription" = "Hovera оценивает по камере, где голова, чтобы экраны держались на месте. Кадры не сохраняются.";
+"NSScreenCaptureUsageDescription" = "$APP_NAME показывает виртуальный монитор в очках.";
+"NSCameraUsageDescription" = "$APP_NAME оценивает по камере, где голова, чтобы экраны держались на месте. Кадры не сохраняются.";
 STRINGS
 
 # Отпечаток исходников включает незакоммиченные изменения, а не только commit.
