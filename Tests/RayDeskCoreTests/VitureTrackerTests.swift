@@ -62,6 +62,43 @@ extension VitureIntegrationTests {
             #expect(abs(sdk.symbol("test_reset_position_x", as: (@convention(c) () -> Float).self)() + 2.33) < 1e-5)
         }
 
+        @Test func vitureTurnReturnRejectsGradualPositionRunawayAndResumesLeaning() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            tracker.usesExtrapolation = false
+            let position = sdk.symbol("test_pose_position", as: (@convention(c) (Float, Float, Float) -> Void).self)
+            let rotation = sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)
+            let emit = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            let drift = SIMD3<Double>(-0.51, 0.16, 0.44)
+            var peak = 0.0
+            var returnError = 0.0
+            for step in -120...360 {
+                let t = Double(step) / 120
+                let yaw = max(0, 1 - abs(2 * t - 1))
+                let offset = SIMD3(-sin(yaw), 0, 1 - cos(yaw)) * 0.08
+                let raw = offset + drift * max(0, min(1, (t - 0.5) / 1.3))
+                clock.time += 1.0 / 120
+                rotation(Float(cos(yaw / 2)), Float(sin(yaw / 2)))
+                position(Float(raw.x), Float(raw.y), Float(raw.z))
+                emit(t > 0 && t <= 1 ? (t <= 0.5 ? 2 : -2) : 0, clock.time)
+                tracker.poll()
+                let pose = try #require(tracker.pose())
+                peak = max(peak, length(pose.position))
+                if step == 60 { #expect(abs(pose.orientation.yawPitch.yaw - 1) < 1e-5) }
+                if step >= 120 { returnError = max(returnError, length(pose.position)) }
+            }
+            #expect(peak > 0.06 && peak < 0.12)
+            #expect(returnError < 0.005)
+            for step in 1...60 {
+                clock.time += 1.0 / 120
+                position(Float(drift.x + Double(step) * 0.002), Float(drift.y), Float(drift.z))
+                tracker.poll()
+            }
+            #expect(length(try #require(tracker.pose()).position - SIMD3(0.12, 0, 0)) < 1e-5)
+        }
+
         @Test func independentViturePoseReadsFreshCacheWithoutRenderingScene() throws {
             let sdk = try TestVitureSDK()
             let clock = TrackerClock()

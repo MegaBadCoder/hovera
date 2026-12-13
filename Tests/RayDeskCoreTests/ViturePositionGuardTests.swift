@@ -1,5 +1,6 @@
 import Testing
 import simd
+import RayDeskCore
 @testable import RayDesk
 
 private func readyPositionGuard() -> ViturePositionGuard {
@@ -8,6 +9,41 @@ private func readyPositionGuard() -> ViturePositionGuard {
         _ = guardrail.update(.zero, stable: true, at: Double(step) / 120)
     }
     return guardrail
+}
+
+@Test(arguments: [120.0, 1000.0])
+func positionGuardFollowsOrdinaryTurnAndLeanAfterSettling(rate: Double) {
+    var guardrail = readyPositionGuard()
+    let reference = yawPitchQuat(yaw: -0.3, pitch: -0.25)
+    let origin = SIMD3<Double>(0.05, 0.03, 0.01)
+    var largestError = 0.0
+    for step in 1...Int(3 * rate) {
+        let t = Double(step) / rate
+        let yaw = -0.3 - min(1, max(0, 2 * (t - 0.5)))
+        let head = yawPitchQuat(yaw: yaw, pitch: -0.25)
+        let shift = min(1, 2 * t) * origin + SIMD3(0, 0, -0.25 * max(0, t - 2.1))
+        let position = shift + eyeArcOffset(head: head, reference: reference)
+        let result = guardrail.update(position, stable: true, at: 1 + t, head: head,
+                                      angularSpeed: t > 0.5 && t <= 1 ? 2 : 0)
+        largestError = max(largestError, length(result - position))
+    }
+    #expect(largestError < 1e-6)
+    #expect(!guardrail.isHolding)
+}
+
+@Test func positionGuardDiscardsTurnAnchorAfterTrackingLoss() {
+    var guardrail = readyPositionGuard()
+    let initial = yawPitchQuat(yaw: 0, pitch: 0)
+    let turned = yawPitchQuat(yaw: 0.9, pitch: 0)
+    _ = guardrail.update(.zero, stable: true, at: 1.01, head: initial)
+    let held = guardrail.update(SIMD3(0.7, 0.2, 0), stable: true, at: 1.05, head: turned, angularSpeed: 2)
+    #expect(guardrail.isHolding)
+    #expect(guardrail.update(nil, stable: false, at: 1.06) == held)
+    for step in 1...120 {
+        let result = guardrail.update(SIMD3(1, 1, 0), stable: true, at: 1.06 + Double(step) / 120, head: initial)
+        #expect(length(result - held) < 1e-9)
+    }
+    #expect(!guardrail.isHolding)
 }
 
 @Test func positionGuardRejectsStableSDKRunawayAndRecoversWithoutJump() {

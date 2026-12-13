@@ -386,7 +386,8 @@ final class VitureTracker {
             result.isStable = false
         }
         let wasHolding = positionGuard.isHolding
-        result.position = positionGuard.update(pose?.position, stable: pose?.isStable == true, at: now)
+        result.position = positionGuard.update(pose?.position, stable: pose?.isStable == true, at: now,
+                                              head: pose?.orientation, angularSpeed: speed)
         if positionGuard.isHolding != wasHolding {
             message = positionGuard.isHolding
                 ? "VITURE: положение 6DoF удерживается — недостоверное смещение или потеря трекинга"
