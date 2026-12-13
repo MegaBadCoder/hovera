@@ -461,6 +461,56 @@ extension VitureIntegrationTests {
             #expect(!tracker.shouldRestart)
         }
 
+        @Test(arguments: [120, 1000])
+        func frozenStartupWithShortTurnsRecoversAfterWarmup(rate: Int) throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let device = try #require(sdk.library.createDevice(productID: 0x1104))
+            let tracker = try VitureTracker.start(library: sdk.library, device: device, productID: 0x1104,
+                                                  productName: "test", automaticallyPoll: false, clock: { clock.time },
+                                                  connectionCheck: { true }, poseMode: .callback, nativeToHost: { $0 })
+            defer { stop(tracker) }
+            let status = sdk.symbol("test_native_status", as: (@convention(c) (Int32) -> Void).self)
+            let pose = sdk.symbol("test_emit_pose", as: (@convention(c) (Double) -> Void).self)
+            let emit = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            status(4)
+            for index in 0..<(31 * rate) {
+                clock.time += 1.0 / Double(rate)
+                emit(index % rate < rate / 10 ? 1 : 0.02, clock.time)
+                pose(clock.time)
+                tracker.poll()
+                if index == 26 * rate { #expect(!tracker.shouldRestart) }
+            }
+            #expect(tracker.shouldRestart)
+            status(2)
+            clock.time += 1.0 / Double(rate)
+            pose(clock.time)
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            #expect(!tracker.shouldRestart)
+        }
+
+        @Test(arguments: [false, true])
+        func prolongedUnstablePoseWithNoMismatchDoesNotRestart(poseMoves: Bool) throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            sdk.symbol("test_pose_mode", as: (@convention(c) (Int32) -> Void).self)(2)
+            let emit = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            let rotation = sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)
+            for index in 0..<(35 * 120) {
+                clock.time += 1.0 / 120
+                if poseMoves, index.isMultiple(of: 10 * 120) {
+                    let angle = Float(index) / 12000
+                    rotation(cos(angle), sin(angle))
+                }
+                emit(poseMoves && index % 120 < 24 ? 1 : 0.02, clock.time)
+                tracker.poll()
+                #expect(!tracker.shouldRestart)
+            }
+        }
+
         @Test(arguments: [false, true])
         func unstablePoseDoesNotTriggerRestartWithoutSustainedMismatch(poseMoves: Bool) throws {
             let sdk = try TestVitureSDK()

@@ -43,15 +43,18 @@ final class VitureTracker {
         private static let minimumMotionSpeed = 0.15
         private static let maximumSampleGap = 0.1
         private static let confirmationDuration = 0.5
+        private static let prolongedMismatchDuration = 30.0
+        private static let minimumAccumulatedMotion = 1.0
         private var reference: simd_quatd?
+        private var referenceTime = 0.0
+        private var accumulatedMotion = 0.0
         private var previousTime: Double?
         private var movingSince: Double?
         private(set) var isFrozen = false
 
         mutating func update(pose: ViturePose?, speed: Double, at now: Double) {
             guard let pose else {
-                previousTime = nil
-                movingSince = nil
+                if !isFrozen { self = Self() }
                 return
             }
             guard !pose.isStable else {
@@ -60,20 +63,29 @@ final class VitureTracker {
             }
             let gap = previousTime.map { now - $0 } ?? .infinity
             previousTime = now
-            guard let reference, abs(simd_dot(reference.vector, pose.orientation.vector)) >= Self.orientationAgreement else {
+            guard let reference, abs(simd_dot(reference.vector, pose.orientation.vector)) >= Self.orientationAgreement,
+                  isFrozen || (gap >= 0 && gap <= Self.maximumSampleGap) else {
                 self.reference = pose.orientation
+                referenceTime = now
+                accumulatedMotion = 0
                 movingSince = speed >= Self.minimumMotionSpeed ? now : nil
                 isFrozen = false
                 return
             }
             guard !isFrozen else { return }
-            guard speed >= Self.minimumMotionSpeed else {
+            if speed >= Self.minimumMotionSpeed {
+                if let movingSince {
+                    accumulatedMotion += gap
+                    isFrozen = now - movingSince >= Self.confirmationDuration
+                } else {
+                    movingSince = now
+                }
+            } else {
                 movingSince = nil
-                return
             }
-            let start = gap <= Self.maximumSampleGap ? movingSince ?? now : now
-            movingSince = start
-            isFrozen = now - start >= Self.confirmationDuration
+            if now - referenceTime >= Self.prolongedMismatchDuration && accumulatedMotion >= Self.minimumAccumulatedMotion {
+                isFrozen = true
+            }
         }
     }
 
