@@ -6,7 +6,7 @@ Hovera creates several virtual displays and keeps them anchored as you turn your
 
 [Русская версия](README.ru.md)
 
-> Independent project, not affiliated with RayNeo, TCL or VITURE. The installed application is named **RayDesk.app**.
+> Independent project, not affiliated with RayNeo, TCL or VITURE. The installed application is named **Hovera.app**.
 
 ## Demo
 
@@ -27,7 +27,7 @@ The 1:56 demo shows the view rendered for the glasses. [Download the MP4 (13.5 M
 - A compass indicator in the menu bar shows tracking state and changed magnetic fields; calibration and camera status appear in the app menu.
 - Horizon grid and manual view calibration.
 - Crisp text: virtual monitors run at 1920×1080 without HiDPI, and the picture is scaled down to the glasses' pixels with a bicubic filter plus light sharpening.
-- Screens pinned to the wall using the MacBook camera: RayDesk learns the shape of the glasses on your face once (menu "Learn the glasses shape", turn your head for 20 seconds), then finds them in each frame and moves the picture with your head. Face points come from the MediaPipe face landmark model converted to CoreML; head rotation comes from the gyroscope, so tracking holds even where the face is no longer visible. Menu items "Head position from the glasses" and "Guided camera calibration".
+- Screens pinned to the wall using the MacBook camera: Hovera learns the shape of the glasses on your face once (menu "Learn the glasses shape", turn your head for 20 seconds), then finds them in each frame and moves the picture with your head. Face points come from the MediaPipe face landmark model converted to CoreML; head rotation comes from the gyroscope, so tracking holds even where the face is no longer visible. Menu items "Head position from the glasses" and "Guided camera calibration".
 - Background motion detection checks whether the MacBook camera moved before applying camera-based position and heading corrections; it can be toggled in the Camera menu.
 - Adjustable picture stabilization (off, weak, medium or strong).
 - Interface in English or Russian: menu → Settings → Русский / English. The choice applies at once and is remembered; the macOS permission dialogs follow the system language.
@@ -53,7 +53,7 @@ The app is not notarized yet. If macOS blocks the first launch, open it once, th
 
 ```bash
 ./build.sh
-open /Applications/RayDesk.app
+open /Applications/Hovera.app
 ```
 
 Grant **Screen Recording** (to show the monitors) and **Accessibility** (to drag screens and move the cursor) when macOS asks. **Camera** access is needed for the optional camera tracking features. Log: `~/Library/Logs/RayDesk.log`. Tests: `swift test`.
@@ -64,7 +64,7 @@ Close SpaceWalker and other applications using the glasses tracker before runnin
 
 The build is signed with your first "Apple Development" identity if you have one, otherwise ad hoc. An unsigned or ad-hoc build loses the Screen Recording permission after every rebuild.
 
-The script verifies the signature before swapping apps and keeps the previous version alongside the new one with a `.previous.<timestamp>` suffix. To test a build separately, run `APP_BUNDLE="$PWD/.build/preview/RayDesk.app" ./build.sh`.
+The script verifies the signature before swapping apps and keeps the previous version alongside the new one with a `.previous.<timestamp>` suffix. To test a build separately, run `APP_BUNDLE="$PWD/.build/preview/Hovera.app" ./build.sh`.
 
 ### If the glasses are connected but panels are missing
 

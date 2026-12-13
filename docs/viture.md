@@ -7,10 +7,10 @@ Hovera выводит виртуальные мониторы на Luma Ultra и
 Положите обе библиотеки в `Vendor/viture/aarch64` или задайте `VITURE_SDK_DIR` на каталог, непосредственно содержащий эти файлы. Собрать отдельную копию приложения можно так:
 
 ```bash
-APP_BUNDLE="$PWD/.build/preview/RayDesk.app" ./build.sh
+APP_BUNDLE="$PWD/.build/preview/Hovera.app" ./build.sh
 ```
 
-Перед запуском завершите другую копию Hovera и приложения, использующие трекинг очков. Затем откройте `.build/preview/RayDesk.app`. Без SDK VITURE-трекинг недоступен; путь RayNeo остаётся доступен.
+Перед запуском завершите другую копию Hovera и приложения, использующие трекинг очков. Затем откройте `.build/preview/Hovera.app`. Без SDK VITURE-трекинг недоступен; путь RayNeo остаётся доступен.
 
 ## Частота мониторов
 

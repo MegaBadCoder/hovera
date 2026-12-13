@@ -1020,7 +1020,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setFocusSelection(_ active: Bool) {
         isSelectingFocus = active
-        statusItem?.button?.image = NSImage(systemSymbolName: active ? "plus.magnifyingglass" : "eyeglasses", accessibilityDescription: "RayDesk")
+        statusItem?.button?.image = NSImage(systemSymbolName: active ? "plus.magnifyingglass" : "eyeglasses", accessibilityDescription: "Hovera")
         statusItem?.button?.toolTip = active ? t(.focusSelectionHint) : nil
     }
 
@@ -1293,7 +1293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.signalToken == token else { return }
             let active = self.isSelectingFocus
             self.statusItem?.button?.image = NSImage(systemSymbolName: active ? "plus.magnifyingglass" : "eyeglasses",
-                                                     accessibilityDescription: "RayDesk")
+                                                     accessibilityDescription: "Hovera")
             self.statusItem?.button?.toolTip = active ? t(.focusSelectionHint) : nil
         }
     }
@@ -2649,7 +2649,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupMenu() {
         syncMenuFamily()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "RayDesk")
+        item.button?.image = NSImage(systemSymbolName: "eyeglasses", accessibilityDescription: "Hovera")
         item.menu = buildMenu()
         statusItem = item
     }
@@ -3218,7 +3218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusText = t(.statusError)
         statusLine.title = statusText
         let alert = NSAlert()
-        alert.messageText = "RayDesk"
+        alert.messageText = "Hovera"
         alert.informativeText = message
         NSApp.activate(ignoringOtherApps: true)
         watchdog.pause()

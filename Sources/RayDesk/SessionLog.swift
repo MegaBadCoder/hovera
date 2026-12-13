@@ -62,7 +62,7 @@ final class SessionLog: @unchecked Sendable {
 }
 
 let sessionLog: SessionLog? = {
-    guard ProcessInfo.processInfo.processName == "RayDesk" else { return nil }
+    guard ["Hovera", "RayDesk"].contains(ProcessInfo.processInfo.processName) else { return nil }
     let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/RayDesk.log")
     return SessionLog(url: url, limit: 32 * 1024 * 1024)
 }()

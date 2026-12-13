@@ -62,7 +62,7 @@ fixture() {
   case_id=$1
   case_dir=$FIXTURES/$1
   install_root=$case_dir/install
-  app=$install_root/RayDesk.app
+  app=$install_root/Hovera.app
   log=$case_dir/build.log
   sdk_dir=$case_dir/viture
   build_cmd=$STUB_BUILD
@@ -123,14 +123,14 @@ no_staging() {
 
 previous_count() {
   local -a dirs
-  dirs=("$install_root"/RayDesk.app.previous.*(N/))
+  dirs=("$install_root"/Hovera.app.previous.*(N/))
   print -r -- ${#dirs}
 }
 no_previous() { [[ $(previous_count) == 0 ]]; }
 previous_count_is() { [[ $(previous_count) == "$1" ]]; }
 previous_file_exists() {
   local relative=$1 dir
-  for dir in "$install_root"/RayDesk.app.previous.*(N/); do
+  for dir in "$install_root"/Hovera.app.previous.*(N/); do
     [[ -e "$dir/$relative" ]] && return 0
   done
   return 1
@@ -169,8 +169,12 @@ fi
 fixture install-fresh
 if run_build; then
   check "приложение установлено" exists "$app"
-  check "исполняемый файл на месте" exists "$app/Contents/MacOS/RayDesk"
-  check "исполняемый файл запускаемый" test -x "$app/Contents/MacOS/RayDesk"
+  check "исполняемый файл на месте" exists "$app/Contents/MacOS/Hovera"
+  check "исполняемый файл запускаемый" test -x "$app/Contents/MacOS/Hovera"
+  check "имя приложения" test "$(plutil -extract CFBundleName raw "$app/Contents/Info.plist")" = Hovera
+  check "отображаемое имя приложения" test "$(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist")" = Hovera
+  check "имя исполняемого файла" test "$(plutil -extract CFBundleExecutable raw "$app/Contents/Info.plist")" = Hovera
+  check "сохранён идентификатор настроек" test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = local.raydesk
   check "подпись приложения проверена" signed "$app"
   check "подпись libglasses проверена" signed "$app/Contents/Frameworks/libglasses.dylib"
   check "подпись libcarina_vio проверена" signed "$app/Contents/Frameworks/libcarina_vio.dylib"
@@ -198,10 +202,10 @@ fi
 
 fixture previous-preserved
 seed_old_app
-mkdir -p "$install_root/RayDesk.app.previous.keep"
-print -r -- "чужая сборка" > "$install_root/RayDesk.app.previous.keep/marker.txt"
+mkdir -p "$install_root/Hovera.app.previous.keep"
+print -r -- "чужая сборка" > "$install_root/Hovera.app.previous.keep/marker.txt"
 if run_build; then
-  check "чужой каталог прежних сборок сохранён" exists "$install_root/RayDesk.app.previous.keep/marker.txt"
+  check "чужой каталог прежних сборок сохранён" exists "$install_root/Hovera.app.previous.keep/marker.txt"
   check "добавлена ровно одна прежняя сборка" previous_count_is 2
   check "новая сборка установлена" signed "$app"
 else
@@ -213,7 +217,7 @@ fixture foreign-app-keeps
 seed_old_app com.apple.Safari
 if run_build_failing; then
   check "чужое приложение не заменено" exists "$app/Contents/Resources/seed.txt"
-  check "причина названа" log_has "не принадлежит RayDesk"
+  check "причина названа" log_has "не принадлежит Hovera"
   check "сборка не запускалась" missing "$case_dir/scratch"
   check "прежняя сборка не создана" no_previous
 else
@@ -258,7 +262,7 @@ else
 fi
 
 fixture guard-outside-root
-app_bundle=$case_dir/outside/RayDesk.app
+app_bundle=$case_dir/outside/Hovera.app
 if run_build_failing; then
   check "путь вне разрешённого корня отклонён" log_has "вне разрешённого корня"
   check "сборка не запускалась" missing "$case_dir/scratch"
@@ -269,7 +273,7 @@ else
 fi
 
 fixture guard-relative
-app_bundle=RayDesk.app
+app_bundle=Hovera.app
 if run_build_failing; then
   check "относительный путь отклонён" log_has "абсолютным"
 else
@@ -278,7 +282,7 @@ else
 fi
 
 fixture guard-suffix
-app_bundle=$install_root/RayDesk
+app_bundle=$install_root/Hovera
 if run_build_failing; then
   check "путь без .app отклонён" log_has ".app"
 else
@@ -328,8 +332,8 @@ for pid in $first_pid $second_pid $third_pid; do
 done
 check "созданы две независимые резервные копии" previous_count_is 2
 check "подпись установленного приложения действительна" signed "$app"
-check "нет вложенных приложений" missing "$app/RayDesk.app"
-for saved in "$install_root"/RayDesk.app.previous.*(N/); do
+check "нет вложенных приложений" missing "$app/Hovera.app"
+for saved in "$install_root"/Hovera.app.previous.*(N/); do
   check "подпись резервной копии действительна" signed "$saved"
 done
 

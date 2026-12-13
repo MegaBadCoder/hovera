@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Собирает RayDesk.app и устанавливает её в APP_BUNDLE.
+# Собирает Hovera.app и устанавливает её в APP_BUNDLE.
 # Упаковка, подпись и проверка подписи идут во временном каталоге рядом с целью.
 # Существующее приложение заменяется атомарным обменом renamex_np(RENAME_SWAP),
 # прежняя сборка получает рядом имя <APP_BUNDLE>.previous.<время> и сохраняется.
 # Переменные окружения:
-#   APP_BUNDLE — путь установки, по умолчанию /Applications/RayDesk.app.
+#   APP_BUNDLE — путь установки, по умолчанию /Applications/Hovera.app.
 #   APP_BUNDLE_ROOT — если задан, установка разрешена только внутри него.
 #   SIGN_IDENTITY — идентичность codesign; по умолчанию первая «Apple Development»,
 #     чтобы разрешение на запись экрана не сбрасывалось после каждой пересборки.
@@ -20,7 +20,7 @@ BUNDLE_ID=local.raydesk
 
 fail() { print -u2 "Ошибка: $*"; exit 1 }
 
-APP=${APP_BUNDLE:-/Applications/RayDesk.app}
+APP=${APP_BUNDLE:-/Applications/Hovera.app}
 SCRATCH=${SCRATCH_PATH:-.build}
 COREML_COMPILER=${COREML_COMPILER:-xcrun coremlcompiler}
 BUILD_CMD=${BUILD_CMD:-}
@@ -66,7 +66,7 @@ mkdir -p "$APP_DIR"
 
 if [[ -e "$APP" ]]; then
   EXISTING_BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist" 2>/dev/null || true)
-  [[ "$EXISTING_BUNDLE_ID" == "$BUNDLE_ID" ]] || fail "существующее приложение не принадлежит RayDesk ($EXISTING_BUNDLE_ID): $APP"
+  [[ "$EXISTING_BUNDLE_ID" == "$BUNDLE_ID" ]] || fail "существующее приложение не принадлежит Hovera ($EXISTING_BUNDLE_ID): $APP"
 fi
 
 SDK_DIR=${VITURE_SDK_DIR:-Vendor/viture/aarch64}
@@ -111,7 +111,7 @@ BINARY="$SCRATCH/release/RayDesk"
 STAGE_ROOT=$(mktemp -d "$APP_DIR/.raydesk-install.XXXXXX") || fail "не удалось создать временный каталог в $APP_DIR"
 STAGED_APP="$STAGE_ROOT/${APP:t}"
 mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
-install -m 0755 "$BINARY" "$STAGED_APP/Contents/MacOS/RayDesk"
+install -m 0755 "$BINARY" "$STAGED_APP/Contents/MacOS/Hovera"
 
 ${=COREML_COMPILER} compile "$ROOT/Sources/RayDesk/Models/FaceLandmarks.mlpackage" "$STAGED_APP/Contents/Resources" >/dev/null
 
@@ -121,12 +121,13 @@ cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleName</key><string>RayDesk</string>
-  <key>CFBundleExecutable</key><string>RayDesk</string>
+  <key>CFBundleName</key><string>Hovera</string>
+  <key>CFBundleDisplayName</key><string>Hovera</string>
+  <key>CFBundleExecutable</key><string>Hovera</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleShortVersionString</key><string>0.4.3</string>
-  <key>CFBundleVersion</key><string>7</string>
+  <key>CFBundleVersion</key><string>8</string>
   <key>LSEnvironment</key>
   <dict>
     <key>HOVERA_VITURE_IMU_PREDICTION</key><string>1</string>
@@ -134,8 +135,8 @@ cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
   </dict>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
-  <key>NSScreenCaptureUsageDescription</key><string>RayDesk shows a virtual monitor in the glasses.</string>
-  <key>NSCameraUsageDescription</key><string>RayDesk tells from the camera where your head is, so the screens stay in place. Frames are not saved.</string>
+  <key>NSScreenCaptureUsageDescription</key><string>Hovera shows a virtual monitor in the glasses.</string>
+  <key>NSCameraUsageDescription</key><string>Hovera tells from the camera where your head is, so the screens stay in place. Frames are not saved.</string>
 </dict>
 </plist>
 PLIST
@@ -143,12 +144,12 @@ PLIST
 # Тексты разрешений система берёт из своей локализации, а не из выбранного в приложении языка.
 mkdir -p "$STAGED_APP/Contents/Resources/en.lproj" "$STAGED_APP/Contents/Resources/ru.lproj"
 cat > "$STAGED_APP/Contents/Resources/en.lproj/InfoPlist.strings" <<STRINGS
-"NSScreenCaptureUsageDescription" = "RayDesk shows a virtual monitor in the glasses.";
-"NSCameraUsageDescription" = "RayDesk tells from the camera where your head is, so the screens stay in place. Frames are not saved.";
+"NSScreenCaptureUsageDescription" = "Hovera shows a virtual monitor in the glasses.";
+"NSCameraUsageDescription" = "Hovera tells from the camera where your head is, so the screens stay in place. Frames are not saved.";
 STRINGS
 cat > "$STAGED_APP/Contents/Resources/ru.lproj/InfoPlist.strings" <<STRINGS
-"NSScreenCaptureUsageDescription" = "RayDesk показывает виртуальный монитор в очках.";
-"NSCameraUsageDescription" = "RayDesk оценивает по камере, где голова, чтобы экраны держались на месте. Кадры не сохраняются.";
+"NSScreenCaptureUsageDescription" = "Hovera показывает виртуальный монитор в очках.";
+"NSCameraUsageDescription" = "Hovera оценивает по камере, где голова, чтобы экраны держались на месте. Кадры не сохраняются.";
 STRINGS
 
 # Отпечаток исходников включает незакоммиченные изменения, а не только commit.
