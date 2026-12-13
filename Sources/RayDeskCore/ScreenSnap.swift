@@ -47,7 +47,9 @@ public func edgeMidpoint(_ pose: ScreenPose, _ side: ScreenSide) -> SIMD3<Double
 ///   - neighbour: экран, к которому прикрепляется.
 ///   - side: сторона соседа, к которой прикрепляется экран.
 ///   - join: способ стыковки.
-public func attached(_ pose: ScreenPose, to neighbour: ScreenPose, on side: ScreenSide, join: ScreenJoin) -> ScreenPose {
+///   - margin: неотрицательный зазор в метрах виртуального пространства; по умолчанию 0.
+public func attached(_ pose: ScreenPose, to neighbour: ScreenPose, on side: ScreenSide, join: ScreenJoin, margin: Double = 0) -> ScreenPose {
+    let margin = margin.isFinite ? max(0, margin) : 0
     switch join {
     case .gaze:
         var result = pose
@@ -57,9 +59,10 @@ public func attached(_ pose: ScreenPose, to neighbour: ScreenPose, on side: Scre
         result.roll = 0
         result.pan = 0
         result.yaw = neighbour.yaw - side.sign * (horizontalHalfAngle(neighbour) + horizontalHalfAngle(result))
-        return result
+        guard margin > 0 else { return result }
+        return translated(result, by: neighbour.right * (side.sign * margin))
     case .hinge:
-        let hinge = edgeMidpoint(neighbour, side)
+        let hinge = edgeMidpoint(neighbour, side) + neighbour.right * (side.sign * margin)
         let right = neighbour.right
         let toward = neighbour.normal
         let s = side.sign
@@ -74,28 +77,58 @@ public func attached(_ pose: ScreenPose, to neighbour: ScreenPose, on side: Scre
     }
 }
 
-/// Прилепляет экран боковым краем к ближайшему соседу, если края ближе порога.
-///
-/// Близость — угол между направлениями из головы на середины соседних краёв. Соседи, чьи
-/// центры по высоте дальше половины высоты большего из двух экранов, не рассматриваются.
-///
+private func translated(_ pose: ScreenPose, by offset: SIMD3<Double>) -> ScreenPose {
+    ScreenPose(center: pose.center + offset, right: pose.right, up: pose.up,
+               width: pose.width, aspect: pose.aspect)
+}
+
+private func snapCandidates(_ pose: ScreenPose, to neighbour: ScreenPose, join: ScreenJoin, margin: Double) -> [ScreenPose] {
+    var candidates: [ScreenPose] = []
+    for side in [ScreenSide.left, .right] {
+        let base = attached(pose, to: neighbour, on: side, join: join, margin: margin)
+        candidates.append(base)
+        for vertical in [-1.0, 1.0] {
+            let target = edgeMidpoint(neighbour, side) + neighbour.up * (vertical * neighbour.height / 2)
+                + neighbour.right * (side.sign * margin)
+            let source = edgeMidpoint(base, side.opposite) + base.up * (vertical * base.height / 2)
+            candidates.append(translated(base, by: target - source))
+            let diagonalSource = edgeMidpoint(base, side.opposite) - base.up * (vertical * base.height / 2)
+            candidates.append(translated(base, by: target + neighbour.up * (vertical * margin) - diagonalSource))
+        }
+    }
+    for vertical in [-1.0, 1.0] {
+        for horizontal in [0.0, -1.0, 1.0] {
+            let center = neighbour.center
+                + neighbour.up * (vertical * ((neighbour.height + pose.height) / 2 + margin))
+                + neighbour.right * (horizontal * (neighbour.width - pose.width) / 2)
+            candidates.append(ScreenPose(center: center, right: neighbour.right, up: neighbour.up,
+                                         width: pose.width, aspect: pose.aspect))
+        }
+    }
+    return candidates
+}
+
+/// Привязывает экран к соседу сбоку, сверху, снизу или по диагонали, выравнивая края и углы.
+/// Размеры перемещаемого экрана сохраняются. Выбирается ближайшая целевая поза по направлению
+/// на центр из начала координат; за пределами порога или при отключении поза не меняется.
 /// - Parameters:
-///   - pose: поза экрана до прилипания.
-///   - index: индекс этого экрана в `screens`; сам с собой не сравнивается.
+///   - pose: свободная поза перемещаемого экрана.
+///   - index: индекс экрана в `screens`, исключаемый из поиска соседей.
 ///   - screens: позы всех экранов.
-///   - threshold: наибольший угол между краями, при котором экран прилипает, радианы.
-///   - join: способ стыковки.
-public func snapped(_ pose: ScreenPose, index: Int, among screens: [ScreenPose], threshold: Double, join: ScreenJoin) -> SnapResult {
+///   - threshold: максимальное угловое смещение центра при привязке, радианы.
+///   - join: способ боковой стыковки; вертикальный стек сохраняет ориентацию соседа.
+///   - margin: зазор по осям соседа в метрах; отрицательные и нечисловые значения заменяются нулём.
+///   - enabled: разрешает автоматическое прилипание; по умолчанию включено.
+public func snapped(_ pose: ScreenPose, index: Int, among screens: [ScreenPose], threshold: Double,
+                    join: ScreenJoin, margin: Double = 0, enabled: Bool = true) -> SnapResult {
+    guard enabled, threshold.isFinite, threshold > 0 else { return SnapResult(pose: pose, neighbor: nil) }
+    let margin = margin.isFinite ? max(0, margin) : 0
     var best: (gap: Double, pose: ScreenPose, neighbor: Int)?
     for (other, neighbour) in screens.enumerated() where other != index {
-        let halfHeight = atan(max(pose.height, neighbour.height) / 2 / neighbour.distance)
-        guard abs(pose.pitch - neighbour.pitch) < halfHeight else { continue }
-        for side in [ScreenSide.left, .right] {
-            let theirs = normalize(edgeMidpoint(neighbour, side))
-            let mine = normalize(edgeMidpoint(pose, side.opposite))
-            let gap = acos(max(-1, min(1, dot(theirs, mine))))
-            guard gap < threshold, gap < (best?.gap ?? .infinity) else { continue }
-            best = (gap, attached(pose, to: neighbour, on: side, join: join), other)
+        for candidate in snapCandidates(pose, to: neighbour, join: join, margin: margin) {
+            let gap = acos(max(-1, min(1, dot(normalize(pose.center), normalize(candidate.center)))))
+            guard gap < threshold, gap + 1e-10 < (best?.gap ?? .infinity) else { continue }
+            best = (gap, candidate, other)
         }
     }
     guard let best else { return SnapResult(pose: pose, neighbor: nil) }

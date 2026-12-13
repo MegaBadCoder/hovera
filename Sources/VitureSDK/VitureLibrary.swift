@@ -64,6 +64,10 @@ public final class VitureLibrary: @unchecked Sendable {
     private let getPoseFunction: GetPoseFunction
     private let resetOriginFunction: ResetOriginFunction
     private let registerCallbacksFunction: RegisterCallbacksFunction
+    typealias GetFilmFunction = @convention(c) (UnsafeMutableRawPointer?, UnsafeMutablePointer<Float>?) -> Int32
+    typealias SetFilmFunction = @convention(c) (UnsafeMutableRawPointer?, Float) -> Int32
+    private let getFilmFunction: GetFilmFunction?
+    private let setFilmFunction: SetFilmFunction?
     private let isProductIDValidFunction: ProductPredicateFunction
 
     /// Пути, где Hovera ищет SDK, в порядке приоритета.
@@ -129,6 +133,8 @@ public final class VitureLibrary: @unchecked Sendable {
             guard let pointer = dlsym(handle, name) else { throw LoadError.missingSymbol(name) }
             return unsafeBitCast(pointer, to: T.self)
         }
+        getFilmFunction = try? symbol("xr_device_provider_get_film_mode", as: GetFilmFunction.self)
+        setFilmFunction = try? symbol("xr_device_provider_set_film_mode", as: SetFilmFunction.self)
         createFunction = try symbol("xr_device_provider_create", as: CreateFunction.self)
         initializeFunction = try symbol("xr_device_provider_initialize", as: InitializeFunction.self)
         startFunction = try symbol("xr_device_provider_start", as: HandleFunction.self)
@@ -194,6 +200,17 @@ public final class VitureLibrary: @unchecked Sendable {
         return resetOriginFunction(handle, &values)
     }
 
+    func filmMode(_ handle: UnsafeMutableRawPointer) -> Float? {
+        var value: Float = 0
+        guard getFilmFunction?(handle, &value) == 0, value.isFinite, (0...1).contains(value) else { return nil }
+        return value
+    }
+
+    func setFilmMode(_ handle: UnsafeMutableRawPointer, value: Float) -> Bool {
+        guard value.isFinite, (0...1).contains(value) else { return false }
+        return setFilmFunction?(handle, value) == 0
+    }
+
     func registerCallbacks(_ handle: UnsafeMutableRawPointer,
                            pose: PoseCallback?, vsync: VSyncCallback?, imu: ImuCallback?) -> Int32 {
         registerCallbacksFunction(handle, pose, vsync, imu, nil)
@@ -215,8 +232,9 @@ public final class VitureDevice: @unchecked Sendable {
     /// Модель очков.
     public let kind: Kind
     private let library: VitureLibrary
-    private let handle: UnsafeMutableRawPointer
-    private var started = false
+    private var handle: UnsafeMutableRawPointer?
+    private var didStop = false
+    private let callbackOwner = UUID()
 
     init?(library: VitureLibrary, handle: UnsafeMutableRawPointer) {
         let kind = Kind(rawValue: library.deviceType(handle))
@@ -229,18 +247,37 @@ public final class VitureDevice: @unchecked Sendable {
         self.kind = kind
     }
 
-    deinit {
-        if started {
-            _ = library.stop(handle)
-            _ = library.shutdown(handle)
-        }
+    deinit { close() }
+
+    /// Останавливает потоки SDK и освобождает устройство и обработчики; повторный вызов безопасен.
+    /// Вызывать последовательно с остальными методами устройства, после завершения опроса позы.
+    public func close() {
+        guard let handle else { return }
+        if !didStop { _ = library.stop(handle) }
+        _ = library.shutdown(handle)
         library.destroy(handle)
+        self.handle = nil
+        VitureCallbacks.shared.clear(owner: callbackOwner)
+    }
+
+    /// Текущее затемнение линз в диапазоне 0…1; `nil`, если SDK не поддерживает чтение.
+    public func filmMode() -> Float? {
+        guard let handle else { return nil }
+        return library.filmMode(handle)
+    }
+
+    /// Устанавливает затемнение линз: 0 — прозрачные, 1 — полностью затемнённые.
+    /// Возвращает `false`, если значение недопустимо или устройство отклонило команду.
+    public func setFilmMode(_ value: Float) -> Bool {
+        guard let handle else { return false }
+        return library.setFilmMode(handle, value: value)
     }
 
     /// Включает или выключает 6DoF. Вызывать до `initialize`.
     @discardableResult
     public func setSixDegreesOfFreedom(_ is6DOF: Bool) -> Bool {
-        library.setSixDegreesOfFreedom(handle, is6DOF: is6DOF) == 0
+        guard let handle else { return false }
+        return library.setSixDegreesOfFreedom(handle, is6DOF: is6DOF) == 0
     }
 
     /// Готовит SDK к работе.
@@ -250,22 +287,26 @@ public final class VitureDevice: @unchecked Sendable {
     ///   - cacheDirectory: куда SDK кладёт кеш калибровки; `nil` — выбор SDK.
     /// - Returns: `true`, если инициализация прошла.
     public func initialize(config: String? = nil, cacheDirectory: String? = nil) -> Bool {
-        library.initialize(handle, config: config, cacheDirectory: cacheDirectory) == 0
+        guard let handle else { return false }
+        return library.initialize(handle, config: config, cacheDirectory: cacheDirectory) == 0
     }
 
     /// Запускает поток данных устройства.
     @discardableResult
     public func start() -> Bool {
+        guard let handle else { return false }
+        didStop = false
         let result = library.start(handle) == 0
-        started = result
         return result
     }
 
     /// Останавливает поток данных, не уничтожая устройство.
     @discardableResult
     public func stop() -> Bool {
+        guard let handle, !didStop else { return true }
         let result = library.stop(handle) == 0
-        if result { started = false }
+        if result { didStop = true }
+        VitureCallbacks.shared.clear(owner: callbackOwner)
         return result
     }
 
@@ -282,11 +323,14 @@ public final class VitureDevice: @unchecked Sendable {
     public func registerCallbacks(pose: ((ViturePose) -> Void)? = nil,
                                   vsync: ((Double) -> Void)? = nil,
                                   imu: ((SIMD3<Double>, SIMD3<Double>, Double) -> Void)? = nil) -> Bool {
-        VitureCallbacks.shared.set(pose: pose, vsync: vsync, imu: imu)
-        return library.registerCallbacks(self.handle,
+        guard let handle else { return false }
+        VitureCallbacks.shared.set(owner: callbackOwner, pose: pose, vsync: vsync, imu: imu)
+        let registered = library.registerCallbacks(handle,
                                          pose: pose == nil ? nil : viturePoseTrampoline,
                                          vsync: vsync == nil ? nil : vitureVSyncTrampoline,
                                          imu: imu == nil ? nil : vitureImuTrampoline) == 0
+        if !registered { VitureCallbacks.shared.clear(owner: callbackOwner) }
+        return registered
     }
 
     /// Опрашивает позу.
@@ -294,7 +338,8 @@ public final class VitureDevice: @unchecked Sendable {
     /// - Parameter predictTime: на сколько вперёд предсказать позу, секунды; 0 — текущая.
     /// - Returns: поза либо `nil`, если SDK не отдал её.
     public func pose(predictTime: Double = 0) -> ViturePose? {
-        library.pose(handle, predictTime: predictTime)?.pose
+        guard let handle else { return nil }
+        return library.pose(handle, predictTime: predictTime)?.pose
     }
 
     /// Переносит начало координат трекинга.
@@ -304,7 +349,8 @@ public final class VitureDevice: @unchecked Sendable {
     /// - Parameter pose: новая опора, обычно результат `pose(predictTime: 0)`.
     @discardableResult
     public func resetOrigin(to pose: ViturePose) -> Bool {
-        library.resetOrigin(handle, to: pose) == 0
+        guard let handle else { return false }
+        return library.resetOrigin(handle, to: pose) == 0
     }
 }
 
@@ -318,16 +364,28 @@ final class VitureCallbacks: @unchecked Sendable {
     static let shared = VitureCallbacks()
 
     private let lock = NSLock()
+    private var owner: UUID?
     private var poseHandler: ((ViturePose) -> Void)?
     private var vsyncHandler: ((Double) -> Void)?
     private var imuHandler: ((SIMD3<Double>, SIMD3<Double>, Double) -> Void)?
 
-    func set(pose: ((ViturePose) -> Void)?, vsync: ((Double) -> Void)?, imu: ((SIMD3<Double>, SIMD3<Double>, Double) -> Void)?) {
+    func set(owner: UUID, pose: ((ViturePose) -> Void)?, vsync: ((Double) -> Void)?, imu: ((SIMD3<Double>, SIMD3<Double>, Double) -> Void)?) {
         lock.lock()
+        self.owner = owner
         poseHandler = pose
         vsyncHandler = vsync
         imuHandler = imu
         lock.unlock()
+    }
+
+    func clear(owner: UUID) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard self.owner == owner else { return }
+        self.owner = nil
+        poseHandler = nil
+        vsyncHandler = nil
+        imuHandler = nil
     }
 
     func handlePose(_ pose: UnsafeMutablePointer<Float>, timestamp: Double) {

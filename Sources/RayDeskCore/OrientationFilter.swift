@@ -414,6 +414,24 @@ public final class OrientationFilter: @unchecked Sendable {
         return simd_normalize(q * simd_quatd(angle: angle, axis: normalize(omega)))
     }
 
+    /// Атомарно предсказывает ориентацию по одному снимку IMU.
+    /// - Parameters:
+    ///   - time: время показа в шкале `ProcessInfo.systemUptime`, секунды.
+    ///   - bias: ручная поправка времени, секунды.
+    ///   - limit: максимальный горизонт предсказания, секунды.
+    ///   - fallback: горизонт при отсутствии метки IMU, секунды, без `bias`.
+    /// - Returns: ориентация голова→мир, применённый горизонт в секундах и угловая скорость в рад/с.
+    public func prediction(at time: Double, bias: Double, limit: Double, fallback: Double)
+        -> (orientation: simd_quatd, horizon: Double, angularVelocity: SIMD3<Double>) {
+        lock.lock()
+        defer { lock.unlock() }
+        let age = historyCount > 0 ? time - history[(historyNext + Self.historySize - 1) % Self.historySize].time : fallback
+        let horizon = min(limit, max(0, age + bias))
+        let angle = length(omega) * horizon
+        let predicted = angle > 1e-9 ? simd_normalize(q * simd_quatd(angle: angle, axis: normalize(omega))) : q
+        return (predicted, horizon, omega)
+    }
+
     /// Обнуляет текущий yaw, сохраняя pitch и roll. Компас принимает новое направление
     /// за верное: опора поля берётся заново со следующего показания.
     public func alignYawToZero() {

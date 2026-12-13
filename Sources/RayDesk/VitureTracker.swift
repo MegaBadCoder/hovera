@@ -3,10 +3,6 @@ import simd
 import VitureSDK
 
 /// Трекер VITURE: держит дескриптор SDK, отдаёт позу и переносит опору.
-///
-/// В отличие от RayNeo, у VITURE поза считается на очках: VIO фьюзит стереокамеры
-/// с IMU и отдаёт готовые 6DoF с привязкой наклона к гравитации. Поэтому фильтр
-/// ориентации здесь не нужен, а дрейф курса отсутствует по определению.
 final class VitureTracker {
     /// Ошибки запуска трекера.
     enum StartError: Error {
@@ -25,11 +21,20 @@ final class VitureTracker {
     /// Строка продукта, если система её отдала.
     let productName: String?
 
+    private let clock: () -> Double
+    private let connectionCheck: () -> Bool
+    private let startedAt: Double
     private let library: VitureLibrary
     private let device: VitureDevice
     private let lock = NSLock()
     private var lastPose: ViturePose?
-    private var lastPoseTime: Double = 0
+    private var lastSDKPosition: SIMD3<Double>?
+    private var lastPoseTime: Double?
+    private var lastOutputTime: Double = 0
+    private var positionGuard = ViturePositionGuard()
+    private var originalFilmMode: Float?
+    private var appliedFilmMode: Float?
+    private var filmControlUnavailable = false
     private var stopped = false
     private var predictFailures = 0
     private var driftMeter = PoseDriftMeter()
@@ -41,20 +46,36 @@ final class VitureTracker {
     private let pollQueue = DispatchQueue(label: "raydesk.viture.poll", qos: .userInteractive)
     private var connected = true
     private var lastConnectionCheck: Double = 0
-    /// Держать ориентацию гироскопом между устойчивыми позами VIO.
+    private let settingsLock = NSLock()
+    private var _usesFusion = UserDefaults.standard.bool(forKey: "vitureGyroFusion")
+    private var _usesExtrapolation = UserDefaults.standard.object(forKey: "vitureExtrapolation") as? Bool ?? true
+
+    /// Продолжать поворот гироскопом до 250 мс после потери устойчивой позы VIO.
     ///
-    /// По умолчанию выключено: поза VIO и так быстрая и без дрожи, а гироскоп
-    /// добавляет свой ноль и может кренить мир при неверных осях IMU. Включается
-    /// флагом `vitureGyroFusion`, когда VIO теряет устойчивость в темноте.
-    private var usesFusion = UserDefaults.standard.bool(forKey: "vitureGyroFusion")
+    /// По умолчанию выключено. Устойчивая поза VIO всегда задаёт ориентацию напрямую.
+    var usesFusion: Bool {
+        get { settingsLock.withLock { _usesFusion } }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            settingsLock.withLock { _usesFusion = newValue }
+            fusion.reset()
+        }
+    }
+
     /// Предсказывать позу экстраполяцией гироскопа между отсчётами.
     ///
-    /// По умолчанию выключено: поза и так приходит 120 раз в секунду, а
-    /// экстраполяция с неверными осями или нулём гироскопа добавляет картинке
-    /// ложное движение. Включается флагом `vitureExtrapolation`.
-    private var usesExtrapolation = UserDefaults.standard.object(forKey: "vitureExtrapolation") as? Bool ?? true
+    /// Включено по умолчанию: между отсчётами VIO проходит больше времени, чем
+    /// между кадрами, и без предсказания картинка отстаёт. Переключается пунктом
+    /// меню «Очки VITURE» и флагом `vitureExtrapolation`.
+    var usesExtrapolation: Bool {
+        get { settingsLock.withLock { _usesExtrapolation } }
+        set { settingsLock.withLock { _usesExtrapolation = newValue } }
+    }
 
+    private let angularVelocityUnit = VitureIMU.AngularVelocityUnit(rawValue: UserDefaults.standard.string(forKey: "vitureIMUAngularUnit") ?? "radians") ?? .radians
     private let imuLock = NSLock()
+    private var imuArrivalTime = -Double.infinity
     private var imuSample: (acceleration: SIMD3<Double>, angularVelocity: SIMD3<Double>, time: Double)?
 
     /// Последний сырой IMU-отсчёт: ускорение и угловая скорость, как их отдал SDK.
@@ -64,7 +85,11 @@ final class VitureTracker {
         return imuSample
     }
 
-    private init(library: VitureLibrary, device: VitureDevice, productID: Int32, productName: String?) {
+    private init(library: VitureLibrary, device: VitureDevice, productID: Int32, productName: String?,
+                 clock: @escaping () -> Double, connectionCheck: @escaping () -> Bool) {
+        self.clock = clock
+        self.connectionCheck = connectionCheck
+        startedAt = clock()
         self.library = library
         self.device = device
         self.productID = productID
@@ -73,12 +98,12 @@ final class VitureTracker {
 
     /// Ищет очки, загружает SDK и запускает трекинг.
     ///
-    /// - Returns: готовый трекер либо `nil`, если VITURE нет в системе или SDK не загрузился.
+    /// - Returns: готовый трекер либо `nil`, если Luma Ultra нет в системе.
     /// - Throws: `StartError`, если очки найдены, но SDK не смог их поднять.
     static func start(searchPaths: [String] = VitureLibrary.defaultSearchPaths(),
                       library: VitureLibrary? = nil) throws -> VitureTracker? {
         let connected = VitureUSB.connectedDevices()
-        guard let found = connected.first else { return nil }
+        guard let found = connected.first(where: { $0.productID == 0x1104 }) else { return nil }
         let sdk: VitureLibrary
         if let library {
             sdk = library
@@ -96,19 +121,30 @@ final class VitureTracker {
         return try start(library: sdk, device: device, productID: found.productID, productName: found.name)
     }
 
-    private static func start(library: VitureLibrary, device: VitureDevice, productID: Int32, productName: String?) throws -> VitureTracker {
-        device.setSixDegreesOfFreedom(true)
+    static func start(library: VitureLibrary, device: VitureDevice, productID: Int32, productName: String?,
+                      automaticallyPoll: Bool = true,
+                      clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
+                      connectionCheck: (() -> Bool)? = nil) throws -> VitureTracker {
+        var ready = false
+        defer { if !ready { device.close() } }
+        guard device.kind == .carina, device.setSixDegreesOfFreedom(true) else {
+            throw StartError.startupFailed("setSixDegreesOfFreedom", code: -1)
+        }
         guard device.initialize(cacheDirectory: VitureLibrary.defaultCacheDirectory()) else {
             throw StartError.startupFailed("initialize", code: -1)
         }
-        let tracker = VitureTracker(library: library, device: device, productID: productID, productName: productName)
-        device.registerCallbacks(imu: { acceleration, angularVelocity, time in
-            tracker.store(imu: acceleration, angularVelocity: angularVelocity, time: time)
-        })
+        let tracker = VitureTracker(library: library, device: device, productID: productID, productName: productName,
+                                    clock: clock, connectionCheck: connectionCheck ?? { VitureUSB.connectedDevices().contains { $0.productID == productID } })
+        guard device.registerCallbacks(imu: { [weak tracker] acceleration, angularVelocity, time in
+            tracker?.store(imu: acceleration, angularVelocity: angularVelocity, time: time)
+        }) else {
+            throw StartError.startupFailed("registerCallbacks", code: -1)
+        }
         guard device.start() else {
             throw StartError.startupFailed("start", code: -1)
         }
-        tracker.startPolling()
+        ready = true
+        if automaticallyPoll { tracker.startPolling() }
         return tracker
     }
 
@@ -117,12 +153,18 @@ final class VitureTracker {
     /// - Parameter predictTime: на сколько вперёд предсказать позу, секунды.
     /// - Returns: поза либо `nil`, если SDK её не отдал.
     func pose(predictTime: Double = 0) -> ViturePose? {
+        poseSample(predictTime: predictTime)?.pose
+    }
+
+    func poseSample(predictTime: Double = 0) -> (pose: ViturePose, predictionHorizon: Double)? {
         lock.lock()
         defer { lock.unlock() }
         guard !stopped, let lastPose else { return nil }
-        guard usesExtrapolation, predictTime > 0, let imu = latestIMU else { return lastPose }
-        let rate = VitureIMU.radiansPerSecond(VitureIMU.bodyAngularVelocity(imu.angularVelocity)) - fusion.gyroBias
-        return lastPose.extrapolated(by: predictTime, rate: rate)
+        let now = clock()
+        guard usesExtrapolation, predictTime > 0, let gyro = freshGyro(at: now) else { return (lastPose, 0) }
+        var horizon = min(0.05, max(0, now - lastOutputTime) + predictTime)
+        if usesFusion { horizon = min(horizon, fusion.remainingPredictionTime(at: now)) }
+        return (lastPose.extrapolated(by: horizon, rate: gyro - fusion.gyroBias), horizon)
     }
 
     /// Запускает опрос позы в отдельном потоке.
@@ -133,48 +175,69 @@ final class VitureTracker {
     private func startPolling() {
         let timer = DispatchSource.makeTimerSource(queue: pollQueue)
         timer.schedule(deadline: .now(), repeating: 1.0 / 120.0)
-        timer.setEventHandler { [weak self] in self?.poll() }
+        timer.setEventHandler { [weak self] in self?.pollOnQueue() }
         timer.resume()
         pollTimer = timer
     }
 
-    private func poll() {
-        lock.lock()
-        let stopped = self.stopped
-        lock.unlock()
-        guard !stopped else { return }
-        let now = ProcessInfo.processInfo.systemUptime
+    func poll() {
+        pollQueue.sync { pollOnQueue() }
+    }
+
+    private func freshGyro(at time: Double) -> SIMD3<Double>? {
+        imuLock.lock()
+        defer { imuLock.unlock() }
+        guard time - imuArrivalTime <= 0.1, let sample = imuSample else { return nil }
+        let rate = VitureIMU.radiansPerSecond(VitureIMU.bodyAngularVelocity(sample.angularVelocity), unit: angularVelocityUnit)
+        guard rate.x.isFinite, rate.y.isFinite, rate.z.isFinite else { return nil }
+        return rate
+    }
+
+    private func pollOnQueue() {
+        guard !lock.withLock({ stopped }) else { return }
+        if clock() - lastConnectionCheck > 2 {
+            lastConnectionCheck = clock()
+            let present = connectionCheck()
+            lock.withLock { connected = present }
+            guard present else { return }
+        }
         let pose = device.pose(predictTime: 0)
+        let now = clock()
+        let gyro = freshGyro(at: now)
         lock.lock()
-        if pose == nil {
+        defer { lock.unlock() }
+        guard !stopped else { return }
+        if pose != nil {
+            lastPoseTime = now
+            if let position = pose?.position, position.x.isFinite, position.y.isFinite, position.z.isFinite {
+                lastSDKPosition = position
+            }
+        } else {
             predictFailures += 1
         }
-        lock.unlock()
-        guard let pose else { return }
-        let gyro: SIMD3<Double>? = latestIMU.map { sample in VitureIMU.radiansPerSecond(VitureIMU.bodyAngularVelocity(sample.angularVelocity)) }
         if let gyro, length(gyro) < 0.03 {
-            lock.lock()
             if gyroStillSince == nil { gyroStillSince = now }
-            lock.unlock()
         } else {
-            lock.lock()
             gyroStillSince = nil
-            lock.unlock()
         }
-        lock.lock()
         let stillForBias = gyroStillSince.map { now - $0 > 2 } ?? false
-        lock.unlock()
-        var result = pose
-        if usesFusion {
-            let fused = fusion.update(pose: pose.orientation, stable: pose.isStable, gyro: gyro, time: now, still: stillForBias)
-            if let fused { result.orientation = fused }
-        } else {
-            fusion.update(pose: nil, stable: false, gyro: gyro, time: now, still: stillForBias)
+        let useFusion = usesFusion
+        let fused = fusion.update(pose: useFusion ? pose?.orientation : nil,
+                                  stable: useFusion && pose?.isStable == true,
+                                  gyro: gyro, time: now, still: stillForBias)
+        guard var result = pose ?? lastPose else { return }
+        if pose == nil {
+            result.isStable = false
         }
-        lock.lock()
-        if !pose.isStable, let previous = lastPose {
-            result.position = previous.position
+        let wasHolding = positionGuard.isHolding
+        result.position = positionGuard.update(pose?.position, stable: pose?.isStable == true, at: now)
+        if positionGuard.isHolding != wasHolding {
+            log(positionGuard.isHolding
+                ? "VITURE: положение 6DoF удерживается — недостоверное смещение или потеря трекинга"
+                : "VITURE: положение 6DoF восстановлено без скачка сцены")
         }
+        if useFusion, let fused { result.orientation = fused }
+        if pose != nil || (useFusion && fused != nil && gyro != nil) { lastOutputTime = now }
         if let previous = previousForRate {
             let dt = now - previous.time
             if dt > 1e-6, dt < 0.5 {
@@ -187,12 +250,6 @@ final class VitureTracker {
         }
         previousForRate = (now, result.orientation)
         lastPose = result
-        lastPoseTime = now
-        lock.unlock()
-        if now - lastConnectionCheck > 2 {
-            lastConnectionCheck = now
-            connected = VitureUSB.connectedDevices().contains { $0.productID == productID }
-        }
     }
 
     /// Крен ориентации в радианах.
@@ -229,53 +286,98 @@ final class VitureTracker {
         return predictFailures
     }
 
-    /// Возраст последней полученной позы, секунды; `nil`, если позы ещё не было.
+    /// Возраст последней позы SDK или время ожидания первой позы, секунды.
     var poseAge: Double? {
         lock.lock()
         defer { lock.unlock() }
-        guard lastPose != nil else { return nil }
-        return ProcessInfo.processInfo.systemUptime - lastPoseTime
+        return clock() - (lastPoseTime ?? startedAt)
+    }
+
+    var shouldRestart: Bool {
+        lock.withLock { clock() - (lastPoseTime ?? startedAt) > (lastPoseTime == nil ? 10 : 2) }
     }
 
     private func store(imu acceleration: SIMD3<Double>, angularVelocity: SIMD3<Double>, time: Double) {
         imuLock.lock()
         imuSample = (acceleration, angularVelocity, time)
+        imuArrivalTime = clock()
         imuLock.unlock()
     }
 
-    /// Переносит опору мира в текущее положение и курс.
-    ///
-    /// Наклон к гравитации SDK не трогает: горизонт после этого остаётся верным.
-    @discardableResult
-    func recenter() -> Bool {
-        guard let current = pose(predictTime: 0) else { return false }
-        return resetOrigin(to: current)
-    }
-
-    /// Переносит опору мира в заданную позу.
-    ///
-    /// Наклон к гравитации SDK не трогает: горизонт после этого остаётся верным.
-    ///
-    /// - Parameter pose: поза, которая станет началом координат.
-    @discardableResult
-    func resetOrigin(to pose: ViturePose) -> Bool {
-        fusion.reset()
-        gyroStillSince = nil
-        return device.resetOrigin(to: pose)
-    }
-
-    /// Останавливает трекинг. Повторный запуск требует нового трекера.
-    func stop() {
-        pollTimer?.cancel()
-        pollTimer = nil
-        lock.lock()
-        guard !stopped else {
-            lock.unlock()
-            return
+    /// Переносит опору в заданную позу в очереди SDK. Результат приходит в той же очереди.
+    func resetOrigin(to pose: ViturePose, completion: @escaping (Bool) -> Void = { _ in }) {
+        pollQueue.async { [self] in
+            let origin: ViturePose? = lock.withLock {
+                guard !stopped else { return nil }
+                var origin = pose
+                origin.position = lastSDKPosition ?? pose.position
+                return origin
+            }
+            guard let origin, device.resetOrigin(to: origin) else {
+                completion(false)
+                return
+            }
+            lock.withLock {
+                fusion.reset()
+                gyroStillSince = nil
+                previousForRate = nil
+                driftMeter = PoseDriftMeter()
+                positionGuard = ViturePositionGuard()
+            }
+            pollOnQueue()
+            completion(true)
         }
-        stopped = true
-        lock.unlock()
-        device.stop()
+    }
+
+    var supportsFilmControl: Bool { lock.withLock { !filmControlUnavailable } }
+
+    func setLensTint(_ darkened: Bool?) {
+        pollQueue.async { [self] in
+            guard !lock.withLock({ stopped || filmControlUnavailable }) else { return }
+            guard let darkened else {
+                restoreFilmMode()
+                return
+            }
+            if originalFilmMode == nil {
+                originalFilmMode = device.filmMode()
+                guard originalFilmMode != nil else {
+                    lock.withLock { filmControlUnavailable = true }
+                    log("VITURE: SDK не поддерживает чтение затемнения линз")
+                    return
+                }
+            }
+            let value: Float = darkened ? 1 : 0
+            guard appliedFilmMode != value else { return }
+            if device.setFilmMode(value) {
+                appliedFilmMode = value
+            } else {
+                restoreFilmMode()
+                lock.withLock { filmControlUnavailable = true }
+                log("VITURE: SDK отклонил переключение затемнения линз")
+            }
+        }
+    }
+
+    private func restoreFilmMode() {
+        guard let originalFilmMode else { return }
+        if device.setFilmMode(originalFilmMode) {
+            self.originalFilmMode = nil
+            appliedFilmMode = nil
+        }
+    }
+
+    /// Останавливает опрос и освобождает SDK в его очереди; завершение вызывается после очистки.
+    func stop(completion: @escaping () -> Void = {}) {
+        lock.withLock {
+            stopped = true
+            pollTimer?.cancel()
+            pollTimer = nil
+        }
+        pollQueue.async { [self] in
+            restoreFilmMode()
+            device.close()
+            completion()
+        }
     }
 
     /// `true`, если очки ещё видны в USB.

@@ -58,7 +58,7 @@ private func rightEdge(_ pose: ScreenPose) -> Double { pose.yaw - horizontalHalf
 }
 
 @Test func screenNearANeighbourEdgeSticksToIt() {
-    let neighbour = screen(yaw: 0, pitch: 5, distance: 1.8, tilt: 10)
+    let neighbour = screen(yaw: 0, distance: 1.8)
     for join in ScreenJoin.allCases {
         var dragged = attached(screen(yaw: -30), to: neighbour, on: .right, join: join)
         dragged.yaw -= 2 * degree
@@ -156,4 +156,118 @@ private func rightEdge(_ pose: ScreenPose) -> Double { pose.yaw - horizontalHalf
     scene.tiltAll(by: 5 * degree)
     #expect(abs(scene.screens[0].tilt - 10 * degree) < 1e-12)
     #expect(abs(scene.screens[1].tilt - 60 * degree) < 1e-12)
+}
+
+private func displaced(_ pose: ScreenPose, by offset: SIMD3<Double>) -> ScreenPose {
+    ScreenPose(center: pose.center + offset, right: pose.right, up: pose.up,
+               width: pose.width, aspect: pose.aspect)
+}
+
+@Test func unequalScreensSnapTheirTopAndBottomCorners() {
+    let neighbour = screen(yaw: 12, pitch: 8, width: 1.4, tilt: 15, roll: 5)
+    for side in [ScreenSide.left, .right] {
+        for top in [true, false] {
+            let base = attached(screen(yaw: 0, width: 0.7), to: neighbour, on: side, join: .hinge)
+            let target = displaced(base, by: corner(neighbour, side, top: top) - corner(base, side.opposite, top: top))
+            var dragged = target
+            dragged.yaw += 0.4 * degree
+            let result = snapped(dragged, index: 1, among: [neighbour, dragged], threshold: 3 * degree, join: .hinge)
+            #expect(result.neighbor == 0)
+            #expect(length(corner(result.pose, side.opposite, top: top) - corner(neighbour, side, top: top)) < 1e-9)
+            #expect(result.pose.width == dragged.width && result.pose.aspect == dragged.aspect)
+        }
+    }
+}
+
+@Test func verticalStackSnapsCornersWithRequestedMargin() {
+    let neighbour = screen(yaw: 15, pitch: 8, width: 1.3, tilt: 12, roll: 7, pan: 5)
+    let margin = 0.05
+    for vertical in [-1.0, 1.0] {
+        for side in [ScreenSide.left, .right] {
+            let width = 0.8
+            let height = width / (16.0 / 9)
+            let center = neighbour.center + neighbour.up * (vertical * ((neighbour.height + height) / 2 + margin))
+                + neighbour.right * (side.sign * (neighbour.width - width) / 2)
+            var dragged = ScreenPose(center: center, right: neighbour.right, up: neighbour.up, width: width, aspect: 16.0 / 9)
+            dragged.pitch += 0.3 * degree
+            let result = snapped(dragged, index: 1, among: [neighbour, dragged], threshold: 3 * degree, join: .hinge, margin: margin)
+            #expect(result.neighbor == 0)
+            let separation = corner(result.pose, side, top: vertical < 0) - corner(neighbour, side, top: vertical > 0)
+            #expect(length(separation - neighbour.up * (vertical * margin)) < 1e-9)
+        }
+    }
+}
+
+@Test func diagonalCornersSnapWithGapAlongBothAxes() {
+    let neighbour = screen(yaw: -10, pitch: 5, tilt: 10, roll: -6)
+    for margin in [0.0, 0.05] {
+        for side in [ScreenSide.left, .right] {
+            for top in [true, false] {
+                let vertical = top ? 1.0 : -1.0
+                let base = attached(screen(yaw: 0, width: 0.8), to: neighbour, on: side, join: .hinge, margin: margin)
+                let gap = neighbour.right * (side.sign * margin) + neighbour.up * (vertical * margin)
+                let target = displaced(base, by: corner(neighbour, side, top: top) + gap - corner(base, side.opposite, top: !top))
+                var dragged = target
+                dragged.yaw -= 0.3 * degree
+                let result = snapped(dragged, index: 1, among: [neighbour, dragged], threshold: 3 * degree, join: .hinge, margin: margin)
+                #expect(result.neighbor == 0)
+                #expect(length(corner(result.pose, side.opposite, top: !top) - corner(neighbour, side, top: top) - gap) < 1e-9)
+            }
+        }
+    }
+}
+
+@Test func disabledMagnetismPreservesFreePose() {
+    let neighbour = screen(yaw: 0)
+    var dragged = attached(screen(yaw: -30), to: neighbour, on: .right, join: .hinge)
+    dragged.yaw -= degree
+    let result = snapped(dragged, index: 1, among: [neighbour, dragged], threshold: 3 * degree,
+                         join: .hinge, margin: 0.02, enabled: false)
+    #expect(result.pose == dragged)
+    #expect(result.neighbor == nil)
+}
+
+@Test func arcUsesTheSameGapAsDragging() {
+    let anchor = screen(yaw: 0, pitch: 10, tilt: 10)
+    let scene = SpatialScene(screens: [screen(yaw: 40), anchor, screen(yaw: -40)])
+    scene.arrangeInArc(around: 1, join: .hinge, margin: 0.1)
+    #expect(scene.screens[1] == anchor)
+    for (index, side) in [(0, ScreenSide.left), (2, .right)] {
+        let expected = anchor.right * (side.sign * 0.1)
+        #expect(length(edgeMidpoint(scene.screens[index], side.opposite) - edgeMidpoint(anchor, side) - expected) < 1e-9)
+    }
+}
+
+@Test func invalidMarginsBehaveLikeZero() {
+    let neighbour = screen(yaw: 0)
+    for join in ScreenJoin.allCases {
+        let expected = attached(screen(yaw: -30), to: neighbour, on: .right, join: join)
+        for margin in [-1.0, Double.nan, .infinity] {
+            #expect(attached(screen(yaw: -30), to: neighbour, on: .right, join: join, margin: margin) == expected)
+        }
+    }
+}
+
+@Test func tiltedGazeJoinAlignsTheApproachingCorner() {
+    let neighbour = screen(yaw: 0, pitch: 5, distance: 1.8, tilt: 10)
+    let base = attached(screen(yaw: -30), to: neighbour, on: .right, join: .gaze)
+    let target = displaced(base, by: corner(neighbour, .right, top: true) - corner(base, .left, top: true))
+    var dragged = target
+    dragged.yaw -= 0.1 * degree
+    let result = snapped(dragged, index: 1, among: [neighbour, dragged], threshold: 3 * degree, join: .gaze)
+    #expect(result.neighbor == 0)
+    #expect(length(corner(result.pose, .left, top: true) - corner(neighbour, .right, top: true)) < 1e-9)
+}
+
+@Test func sideSnappingUsesConfiguredGapInBothJoinModes() {
+    let neighbour = screen(yaw: 0)
+    for join in ScreenJoin.allCases {
+        let target = attached(screen(yaw: -30), to: neighbour, on: .right, join: join, margin: 0.2)
+        var dragged = target
+        dragged.yaw -= 0.4 * degree
+        let result = snapped(dragged, index: 1, among: [neighbour, dragged], threshold: 3 * degree, join: join, margin: 0.2)
+        #expect(result.neighbor == 0)
+        #expect(length(edgeMidpoint(result.pose, .left) - edgeMidpoint(neighbour, .right) - neighbour.right * 0.2) < 1e-9)
+        #expect(snapped(dragged, index: 0, among: [dragged], threshold: 3 * degree, join: join).neighbor == nil)
+    }
 }

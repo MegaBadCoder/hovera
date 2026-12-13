@@ -1,6 +1,6 @@
 # Hovera
 
-Floating virtual monitors for RayNeo AR glasses on macOS.
+Floating virtual monitors for RayNeo and VITURE Luma Ultra AR glasses on macOS.
 
 On a Mac, RayNeo glasses behave like a plain second display: the picture is glued to your face and turns with your head. Hovera creates several virtual displays and pins them in the room around you. Look left for mail, straight ahead for code, right for the browser. The cursor follows your gaze.
 
@@ -35,6 +35,10 @@ The 1:56 demo shows the view rendered for the glasses. [Download the MP4 (13.5 M
 - RayNeo Air-series glasses (USB `1bbb:af50`). Tested on one pair so far; reports from other models are welcome.
 - Xcode 16 / Swift 6 toolchain to build.
 
+## VITURE Luma Ultra
+
+Virtual monitors run at 120 Hz. The official SDK supplies head tracking and, where supported by the SDK and firmware, automatic lens tint switching when looking at a physical monitor. See the [setup and hardware verification guide (Russian)](docs/viture.md).
+
 ## Download
 
 Grab `Hovera-0.3.0-macOS-arm64.zip` from [Releases](https://github.com/MegaBadCoder/hovera/releases), unzip it and move `RayDesk.app` to Applications. Apple Silicon Macs only.
@@ -62,11 +66,12 @@ All shortcuts are ⌃⌥ (Control + Option) + key and work from any app.
 - `Space` — pick the screen under your gaze, it immediately centres on your gaze, then press again to place it where you look: aim and pick, move your gaze, press again. `G` — grab / release a screen without moving it.
 - `⇧M` — move mode: `←` / `→` / `↑` / `↓` move the selected screen horizontally and vertically, `⇧↑` / `⇧↓` — closer and further.
 - `↑` / `↓` — closer / further; `=` / `-` — bigger / smaller; `⇧↑` / `⇧↓` — tilt the screen back / forward (5° steps, up to 60°).
-- `A` — arrange all screens in an arc, edge to edge. Default is a racing-style triple monitor: same size, upright, joined along the whole edge; menu → Screen joining switches to “facing you” (widths kept, each screen faces your eyes).
+- `A` — arrange screens around the monitor you look at. Its position, orientation and size stay fixed; the others attach on either side, keeping their sizes. Choose the joining style in menu → Screen joining. Looking outside all screens leaves the layout unchanged.
+- `⇧,` / `⇧.` — rotate the screen you look at counterclockwise / clockwise around its centre in 1° steps. The rectangle and its content rotate together; its centre and plane normal stay fixed.
 - `⇧G` — gather the screens in front of you. `⇧B` — blank the MacBook and keep the cursor off it; press again to restore it. `⇧P` — make the screen under your gaze primary, moving the menu bar, Dock and new windows into the glasses; press again to make the MacBook primary.
 - `⇧←` / `⇧→` — turn the screen under your gaze by 2°; a joined side monitor swings around the shared edge like on a real stand.
 - `⌘↑` / `⌘↓` — tilt all screens together.
-- Mouse with ⌃⌥ held — drag a screen (its side edge sticks to a neighbour's edge when within 3°); scroll — closer / further; with ⌃⌥⇧ held, scroll tilts the screen.
+- Mouse with ⌃⌥ held — drag a screen: edges and corners snap beside, above, below or diagonally when its centre is within 3° of the target position. Menu → Screen joining lets you disable magnetism and choose a gap of 0, 1, 2, 5, 10, 20 or 50 cm in virtual space. The gap applies on the next snap or arrangement around a screen; settings persist. Scroll — closer / further; with ⌃⌥⇧ held, scroll tilts the screen.
 - Menu → "Border around the screens" hides the screen borders, e.g. for films; a screen being dragged still shows its border.
 - `D` — horizon grid; `C` — manual grid calibration: `←` / `→` forward, `↑` / `↓` horizon, `,` / `.` roll.
 - `J` — force the cursor to where you look.

@@ -1,10 +1,28 @@
 #!/bin/zsh
 # Собирает RayDesk.app в /Applications и подписывает его.
+# VITURE_SDK_DIR — каталог библиотек SDK; по умолчанию Vendor/viture/aarch64
+# текущей или основной рабочей копии Git.
 # APP_BUNDLE — путь установки, по умолчанию /Applications/RayDesk.app.
 # SIGN_IDENTITY — идентичность codesign; по умолчанию первая «Apple Development»,
 # чтобы разрешение на запись экрана не сбрасывалось после каждой пересборки.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+SDK_DIR=${VITURE_SDK_DIR:-Vendor/viture/aarch64}
+if [[ -z "${VITURE_SDK_DIR:-}" && ! -d "$SDK_DIR" ]]; then
+  COMMON_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir)
+  SDK_DIR="$(dirname "$COMMON_GIT_DIR")/Vendor/viture/aarch64"
+fi
+if [[ -n "${VITURE_SDK_DIR:-}" || -d "$SDK_DIR" ]]; then
+  for SDK_LIBRARY in libglasses.dylib libcarina_vio.dylib; do
+    if [[ ! -f "$SDK_DIR/$SDK_LIBRARY" ]]; then
+      print -u2 "Ошибка: не найден VITURE SDK: $SDK_DIR/$SDK_LIBRARY"
+      exit 1
+    fi
+  done
+else
+  print -u2 "VITURE SDK не найден: приложение будет собрано только для RayNeo. Задайте VITURE_SDK_DIR для поддержки VITURE."
+fi
 
 swift build -c release
 APP=${APP_BUNDLE:-/Applications/RayDesk.app}
@@ -66,7 +84,6 @@ IDENTITY=${SIGN_IDENTITY:-$(security find-identity -p codesigning -v | awk -F'"'
 
 # Официальный SDK VITURE кладём рядом с исполняемым файлом: libglasses ищет
 # libcarina_vio через @loader_path и грузится из Frameworks, если он там есть.
-SDK_DIR=${VITURE_SDK_DIR:-Vendor/viture/aarch64}
 if [[ -f "$SDK_DIR/libglasses.dylib" ]]; then
   mkdir -p "$APP/Contents/Frameworks"
   cp "$SDK_DIR/libglasses.dylib" "$SDK_DIR/libcarina_vio.dylib" "$APP/Contents/Frameworks/"
