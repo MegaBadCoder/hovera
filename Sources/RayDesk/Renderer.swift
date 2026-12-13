@@ -146,6 +146,13 @@ final class Renderer: NSObject, MTKViewDelegate {
     var breathingEnabled = false
     var headOffset: ((simd_quatd) -> SIMD3<Double>)?
     private var headFollower = RateLimitedFollower(timeConstant: 0.02, maxSpeed: 0.8)
+
+    func resetHeadPosition() {
+        headFollower = RateLimitedFollower(timeConstant: 0.02, maxSpeed: 0.8)
+        currentHeadOffset = .zero
+        invalidateIndependentFrames()
+    }
+
     private var breathingVisibility = 0.0
     private var meditationStart = CACurrentMediaTime()
     private let skyClockStart = CACurrentMediaTime()
@@ -365,7 +372,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         lastReprojectionApplied = false
         lastReprojectionAngle = 0
         let external = externalPose?(presentTime)
-        if independentReprojection != nil, externalPose != nil, external == nil { return }
+        if externalPose != nil, external == nil { return }
         if usedExternalOrientation != (external != nil) { resetWorldLockSmoothing() }
         usedExternalOrientation = external != nil
         let head: simd_quatd
@@ -399,6 +406,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         scene.tick(head: head)
         let baseOffset = external.map { calibration.apply(toPosition: $0.position) } ?? headOffset?(head) ?? .zero
+        headFollower.timeConstant = external == nil ? 0.02 : 0.01
+        headFollower.maxSpeed = external == nil ? 0.8 : 1.5
         currentHeadOffset = headFollower.follow(baseOffset, dt: frameSeconds)
 
         guard let commandBuffer = queue.makeCommandBuffer() else { return }

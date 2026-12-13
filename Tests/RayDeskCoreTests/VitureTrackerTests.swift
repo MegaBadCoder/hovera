@@ -54,8 +54,8 @@ extension VitureIntegrationTests {
             tracker.poll()
             #expect(abs(try #require(tracker.pose()).position.x - 0.01) < 1e-5)
             let reset = DispatchSemaphore(value: 0)
-            tracker.resetOrigin(to: try #require(tracker.pose())) { success in
-                #expect(success)
+            tracker.resetOrigin(centerYaw: 0, calibration: .init()) { yaw in
+                #expect(yaw != nil)
                 reset.signal()
             }
             #expect(reset.wait(timeout: .now() + 2) == .success)
@@ -311,12 +311,19 @@ extension VitureIntegrationTests {
             #expect(abs(frozen.pose.orientation.yawPitch.yaw - 0.25) < 1e-6)
             #expect(!frozen.pose.isStable)
             #expect(frozen.predictionHorizon == 0)
+            #expect(clock.time - frozen.sampleTime > 0.7)
+            #expect(!tracker.hasUsableOrientation)
             sdk.symbol("test_pose_mode", as: (@convention(c) (Int32) -> Void).self)(0)
             clock.time += 1.0 / 120
             tracker.poll()
             let recovered = try #require(tracker.pose())
-            #expect(abs(recovered.orientation.yawPitch.yaw) < 1e-6)
+            #expect(abs(recovered.orientation.yawPitch.yaw - frozen.pose.orientation.yawPitch.yaw) < 0.02)
             #expect(recovered.isStable)
+            for _ in 0..<240 {
+                clock.time += 1.0 / 120
+                tracker.poll()
+            }
+            #expect(abs(try #require(tracker.pose()).orientation.yawPitch.yaw) < 1e-5)
         }
 
         @Test func oldIMUDoesNotPredictMotion() throws {
@@ -662,6 +669,94 @@ extension VitureIntegrationTests {
             #expect(sdk.trace == 123456)
         }
 
+        @Test func resetRejectsOldCoordinateFrameUntilFreshCallback() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let device = try #require(sdk.library.createDevice(productID: 0x1104))
+            let tracker = try VitureTracker.start(library: sdk.library, device: device, productID: 0x1104,
+                                                  productName: "test", automaticallyPoll: false, clock: { clock.time },
+                                                  connectionCheck: { true }, poseMode: .callback, nativeToHost: { $0 })
+            defer { stop(tracker) }
+            let emit = sdk.symbol("test_emit_pose", as: (@convention(c) (Double) -> Void).self)
+            let angle = sdk.symbol("test_native_angle", as: (@convention(c) (Float) -> Void).self)
+            let position = sdk.symbol("test_pose_position", as: (@convention(c) (Float, Float, Float) -> Void).self)
+            angle(0.75)
+            position(0.15, 0, 0)
+            emit(clock.time)
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            let done = DispatchSemaphore(value: 0)
+            tracker.resetOrigin(centerYaw: 0, calibration: .init()) { yaw in
+                #expect(yaw != nil)
+                done.signal()
+            }
+            #expect(done.wait(timeout: .now() + 2) == .success)
+            #expect(!tracker.hasUsablePose)
+            #expect(tracker.poseSample() == nil)
+            #expect(!tracker.hasUsableOrientation)
+            #expect(!tracker.shouldRestart)
+            #expect(abs(sdk.symbol("test_reset_position_x", as: (@convention(c) () -> Float).self)() - 0.15) < 1e-5)
+            clock.time += 0.01
+            angle(0)
+            position(0, 0, 0)
+            emit(clock.time)
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            #expect(abs(try #require(tracker.pose()).orientation.yawPitch.yaw) < 1e-6)
+        }
+
+        @Test func stableFlagDoesNotConcealFrozenRotationDuringMotion() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            let imu = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            for _ in 0..<90 {
+                clock.time += 1.0 / 120
+                imu(1, clock.time)
+                tracker.poll()
+            }
+            #expect(tracker.shouldRestart)
+            sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)(cos(0.1), sin(0.1))
+            clock.time += 1.0 / 120
+            tracker.poll()
+            #expect(!tracker.shouldRestart)
+        }
+
+        @Test(arguments: [false, true])
+        func rotationSurvivesPositionLossInBothModes(sixDof: Bool) throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            tracker.usesFusion = true
+            tracker.usesExtrapolation = false
+            var scene = VitureScenePosition()
+            let mode = sdk.symbol("test_pose_mode", as: (@convention(c) (Int32) -> Void).self)
+            let imu = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            let rotation = sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)
+            let position = sdk.symbol("test_pose_position", as: (@convention(c) (Float, Float, Float) -> Void).self)
+            var maxError = 0.0
+            var shown = SIMD3<Double>.zero
+            for step in -120...120 {
+                let time = Double(max(0, step)) / 120
+                clock.time += 1.0 / 120
+                mode(step <= 0 ? 0 : 2)
+                imu(step <= 0 ? 0 : 1, clock.time)
+                position(step <= 0 ? Float(120 + step) / 1200 : 4, 0, 0)
+                rotation(Float(cos(time / 2)), Float(sin(time / 2)))
+                tracker.poll()
+                let sample = try #require(tracker.poseSample())
+                shown = scene.update(sample.pose.position, sampleTime: sample.positionTime, horizon: 0, enabled: sixDof)
+                maxError = max(maxError, abs(sample.pose.orientation.yawPitch.yaw - time))
+            }
+            #expect(maxError < 0.001)
+            #expect(abs(shown.x - (sixDof ? 0.1 : 0)) < 0.001)
+            #expect(!tracker.diagnostics.positionReady)
+            #expect(tracker.hasUsableOrientation)
+            #expect(!tracker.shouldRestart)
+        }
+
         @Test func concurrentPoseReadsResetsAndSettingsStayConsistent() throws {
             let sdk = try TestVitureSDK()
             let tracker = try start(sdk, TrackerClock())
@@ -680,7 +775,7 @@ extension VitureIntegrationTests {
                             _ = shared.value.pose(predictTime: 0.01)
                             _ = shared.value.gyroBias
                         default:
-                            if let pose = shared.value.pose() { shared.value.resetOrigin(to: pose) }
+                            if shared.value.pose() != nil { shared.value.resetOrigin(centerYaw: 0, calibration: .init()) }
                         }
                     }
                 }

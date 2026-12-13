@@ -16,6 +16,7 @@ public enum UIString: CaseIterable {
     case statusFieldChanged
     case statusDiagnostics
     case statusViture
+    case statusVitureWaitingPosition
     case statusVitureNoPose
     case statusVitureNoTracker
     case mouseTapChecking
@@ -309,6 +310,7 @@ public enum UIString: CaseIterable {
         case .statusFieldChanged: " · поле изменилось"
         case .statusDiagnostics: " · %@ · %.1f °C · предсказание %.0f мс · пересчётов нуля прошивкой отменено %d"
         case .statusViture: "VITURE %@ · взгляд %.0f° / %.0f° · экранов %d · FOV %.1f° · позиция %+.2f %+.2f %+.2f м"
+        case .statusVitureWaitingPosition: "3DoF · ожидание 6DoF"
         case .statusVitureNoPose: "VITURE · SDK не отдаёт позу · взгляд %.0f° / %.0f° · экранов %d · FOV %.1f°"
         case .statusVitureNoTracker: "VITURE · трекер не запущен · взгляд %.0f° / %.0f° · экранов %d · FOV %.1f°"
         case .mouseTapChecking: "Перетаскивание мышью: проверка разрешений…"
@@ -593,6 +595,7 @@ public enum UIString: CaseIterable {
         case .statusFieldChanged: " · field changed"
         case .statusDiagnostics: " · %@ · %.1f °C · prediction %.0f ms · firmware zero resets cancelled %d"
         case .statusViture: "VITURE %@ · gaze %.0f° / %.0f° · screens %d · FOV %.1f° · position %+.2f %+.2f %+.2f m"
+        case .statusVitureWaitingPosition: "3DoF · waiting for 6DoF"
         case .statusVitureNoPose: "VITURE · the SDK is not returning a pose · gaze %.0f° / %.0f° · screens %d · FOV %.1f°"
         case .statusVitureNoTracker: "VITURE · tracker is not running · gaze %.0f° / %.0f° · screens %d · FOV %.1f°"
         case .mouseTapChecking: "Mouse dragging: checking permissions…"

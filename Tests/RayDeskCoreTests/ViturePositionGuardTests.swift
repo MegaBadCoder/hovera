@@ -11,6 +11,97 @@ private func readyPositionGuard() -> ViturePositionGuard {
     return guardrail
 }
 
+@Test(arguments: [120, 1000])
+func positionGuardKeepsTheOriginThroughTurnAndLeanCycles(rate: Int) {
+    func ramp(_ t: Double) -> Double { min(1, max(0, t)) }
+    let reference = yawPitchQuat(yaw: 0, pitch: 0)
+    for (turn, lean, delay) in [(true, true, 0.0), (false, true, 0.0), (true, false, 0.0), (true, true, 0.55)] {
+        var filter = readyPositionGuard()
+        var previousYaw = 0.0
+        var maxError = 0.0
+        var last = SIMD3<Double>.zero
+        for step in 1...(3 * rate) {
+            let t = Double(step) / Double(rate)
+            let returning = ramp((t - 1.25) / 0.8)
+            let curve = 0.5 * (cos(.pi * returning) - cos(.pi * ramp(t / 0.5)))
+            let yaw = turn ? 0.64 * curve : 0
+            let head = yawPitchQuat(yaw: yaw, pitch: 0)
+            let distance = delay == 0 ? 0.20 * curve : 0.208 * (ramp((t - delay) / 0.32) - returning)
+            let raw = eyeArcOffset(head: head, reference: reference) + SIMD3(lean ? distance : 0, 0, 0)
+            last = filter.update(raw, stable: true, at: 1 + t, head: head,
+                                 angularSpeed: abs(yaw - previousYaw) * Double(rate))
+            maxError = max(maxError, length(raw - last))
+            previousYaw = yaw
+        }
+        #expect(maxError < 0.001)
+        #expect(length(last) < 0.001)
+    }
+}
+
+@Test(arguments: [120, 1000])
+func positionGuardKeepsTranslationOnStartupAndAfterOneBadSample(rate: Int) {
+    let origin = SIMD3<Double>(1.0, -0.5, 0.8)
+    for startup in [false, true] {
+        var filter = ViturePositionGuard()
+        for step in -rate...(3 * rate) {
+            let t = Double(step) / Double(rate)
+            let shift = 0.15 * (min(1, max(0, t / 0.5)) - min(1, max(0, (t - 1.5) / 0.5)))
+            let raw = origin + SIMD3(shift, 0, 0)
+            let shown = filter.update(raw, stable: startup ? step >= 0 : step != 0, at: t + 1)
+            if step == rate / 2 || step == rate || step == 3 * rate {
+                #expect(abs(shown.x - shift) < 0.001)
+                #expect(!filter.isHolding)
+            }
+        }
+    }
+}
+
+@Test(arguments: [120, 1000])
+func positionGuardRejectsIsolatedTeleportWithoutRebasingTheNextLean(rate: Int) {
+    var filter = readyPositionGuard()
+    let outlier = filter.update(SIMD3(1, 2, 3), stable: true, at: 1 + 1 / Double(rate))
+    #expect(outlier == .zero)
+    for step in 2...rate {
+        let t = Double(step) / Double(rate)
+        let raw = SIMD3<Double>(0, 0, -0.30 * min(1, t / 0.2))
+        let shown = filter.update(raw, stable: true, at: 1 + t)
+        if step == rate / 5 || step == rate { #expect(length(raw - shown) < 0.001) }
+    }
+}
+
+@Test(arguments: [120, 1000])
+func positionGuardConfirmsPersistentCoordinateStepWithoutMovingTheScene(rate: Int) {
+    var filter = readyPositionGuard()
+    let jump = SIMD3<Double>(0, 0, 0.2)
+    var largestError = 0.0
+    for step in 1...rate {
+        let shown = filter.update(jump, stable: true, at: 1 + Double(step) / Double(rate))
+        largestError = max(largestError, length(shown))
+    }
+    #expect(largestError < 0.001)
+    #expect(!filter.isHolding)
+    let moved = filter.update(jump + SIMD3(0.01, 0, 0), stable: true, at: 2.01)
+    #expect(length(moved - SIMD3(0.01, 0, 0)) < 0.001)
+}
+
+@Test(arguments: [120, 1000])
+func positionGuardIgnoresFastRotationAboutTheSensor(rate: Int) {
+    var filter = readyPositionGuard()
+    var previousYaw = 0.0
+    var maxError = 0.0
+    for step in 1...(2 * rate) {
+        let t = Double(step) / Double(rate)
+        let outward = 0.5 - 0.5 * cos(.pi * min(1, t / 0.18))
+        let yaw = (.pi / 3) * (outward - min(1, max(0, (t - 0.8) / 0.6)))
+        let head = yawPitchQuat(yaw: yaw, pitch: 0)
+        let shown = filter.update(.zero, stable: true, at: 1 + t, head: head,
+                                  angularSpeed: abs(yaw - previousYaw) * Double(rate))
+        maxError = max(maxError, length(shown))
+        previousYaw = yaw
+    }
+    #expect(maxError < 0.001)
+}
+
 @Test(arguments: [120.0, 1000.0])
 func positionGuardFollowsOrdinaryTurnAndLeanAfterSettling(rate: Double) {
     var guardrail = readyPositionGuard()

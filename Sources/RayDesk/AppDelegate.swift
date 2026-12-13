@@ -25,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var vitureStarting = false
     private var vitureStopping = false
     private var vitureGeneration = 0
+    private var viturePosition = VitureScenePosition()
+    private var vitureAligning = false
+    private weak var sixDofMenuItem: NSMenuItem?
     private var lensTintPolicy = LensTintPolicy()
     private var physicalMonitor: PhysicalMonitorDirection?
     private var monitorCaptureWork: DispatchWorkItem?
@@ -507,6 +510,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 switch result {
                 case .success(let tracker?):
                     self.viture = tracker
+                    tracker.isCalibrating = self.isCalibrating
+                    self.viturePosition = VitureScenePosition()
+                    self.renderer?.resetHeadPosition()
                     self.lensTintPolicy = LensTintPolicy()
                     self.physicalMonitor = nil
                     self.didAlignSceneOnStart = false
@@ -531,6 +537,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitorCaptureWork = nil
         if viture === tracker {
             viture = nil
+            vitureAligning = false
+            renderer?.resetHeadPosition()
             renderer?.externalPose = nil
             renderer?.independentSource = nil
             renderer?.suspendsIndependentScene = false
@@ -560,20 +568,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Экранные позы при этом не меняются: поворот живёт в опоре трекинга, поэтому
     /// сохранённые углы раскладки не копят сдвиг от запуска к запуску.
     private func alignVitureOrigin() {
-        guard let viture, let pose = viture.pose(predictTime: 0) else { return }
-        // reset_origin ставит опору в переданную позу, поэтому относительный курс
-        // становится равен минус повороту: чтобы взгляд смотрел в центр раскладки,
-        // опору надо развернуть на минус этот центр.
-        let delta = remainder(-scene.centerYaw, 2 * .pi)
-        let origin = pose.rotatedYaw(by: delta)
-        renderer?.suspendsIndependentScene = true
-        viture.resetOrigin(to: origin) { [weak self, weak viture] success in
+        guard !vitureAligning, let viture, viture.hasUsablePose, let renderer else { return }
+        vitureAligning = true
+        renderer.suspendsIndependentScene = true
+        viture.resetOrigin(centerYaw: scene.centerYaw, calibration: renderer.calibration) { [weak self, weak viture] yaw in
             DispatchQueue.main.async {
                 guard let self, let viture, self.viture === viture else { return }
+                self.vitureAligning = false
                 self.renderer?.suspendsIndependentScene = false
-                if success {
+                if let yaw {
+                    self.viturePosition = VitureScenePosition()
+                    self.renderer?.resetHeadPosition()
                     self.renderer?.calibration.yaw = 0
-                    self.physicalMonitor?.yaw -= origin.orientation.yawPitch.yaw
+                    self.physicalMonitor?.yaw -= yaw
                     self.lensTintPolicy = LensTintPolicy()
                     log("VITURE: опора мира обновлена")
                 } else {
@@ -602,7 +609,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, let viture = self.viture else { return nil }
             let predictTime = max(0, min(0.05, presentTime - CACurrentMediaTime()))
             guard let sample = viture.poseSample(predictTime: predictTime) else { return nil }
-            return (sample.pose.orientation, usesSixDofPosition ? sample.pose.position : .zero, sample.predictionHorizon)
+            let enabled = usesSixDofPosition
+            if viturePosition.enabled != enabled {
+                renderer?.resetHeadPosition()
+                sixDofMenuItem?.state = enabled ? .on : .off
+            }
+            let offset = viturePosition.update(sample.pose.position, sampleTime: sample.positionTime,
+                                               horizon: sample.predictionHorizon, enabled: enabled)
+            return (sample.pose.orientation, offset, sample.predictionHorizon)
         }
         log("VITURE: внешняя поза (ориентация и положение) установлена в рендер")
     }
@@ -611,12 +625,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func logViturePose() {
         watchVitureTracking()
         guard let viture else { return }
-        guard let pose = viture.pose() else {
+        let snapshot = viture.diagnostics
+        guard let pose = snapshot.output else {
             log("VITURE: SDK не отдаёт позу")
             return
         }
         let yawPitch = pose.orientation.yawPitch
         let roll = pose.orientation.sideTilt
+        let source = snapshot.input
+        let raw = source?.position ?? SIMD3<Double>(repeating: .nan)
+        let sdkYaw = source?.orientation.yawPitch.yaw ?? .nan
+        log(String(format: "VITURE tracking: 6DoF=%d ready=%d holding=%d fusion=%d extrapolation=%d SDKYaw=%.3f° SDKPosition=%.4f,%.4f,%.4fm outputAge=%.2fms",
+                   usesSixDofPosition ? 1 : 0, snapshot.positionReady ? 1 : 0, snapshot.holding ? 1 : 0,
+                   viture.usesFusion ? 1 : 0, viture.usesExtrapolation ? 1 : 0, sdkYaw * 180 / .pi,
+                   raw.x, raw.y, raw.z, snapshot.outputAge * 1000))
         if let renderer {
             log(String(format: "VITURE horizon: correction=%+.3f° manual=%+.3f° displayedRoll=%+.3f°",
                        viture.horizonCorrection * 180 / .pi, renderer.calibration.roll * 180 / .pi,
@@ -1281,6 +1303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleCalibration() {
         guard let renderer else { return }
         isCalibrating.toggle()
+        viture?.isCalibrating = isCalibrating
         for item in calibrationMenuItems { item.state = isCalibrating ? .on : .off }
         renderer.showsGrid = isCalibrating || UserDefaults.standard.bool(forKey: "showsGrid")
         if !isCalibrating {
@@ -2869,6 +2892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             viture.addItem(.separator())
             let sixDof = menuItem(t(.menuVitureSixDof), #selector(toggleVitureSixDof(_:)))
             sixDof.state = UserDefaults.standard.bool(forKey: "vitureSixDofPosition") ? .on : .off
+            sixDofMenuItem = sixDof
             viture.addItem(sixDof)
             let extrapolation = menuItem(t(.menuVitureExtrapolation), #selector(toggleVitureExtrapolation(_:)))
             extrapolation.state = vitureExtrapolation ? .on : .off
@@ -3143,7 +3167,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         switch readiness {
         case .waiting: statusLine.title = t(screenAccessItem.isHidden ? .sessionWaiting : .sessionNeedsScreenAccess)
-        case .tracking: statusLine.title = t(.sessionTracking)
+        case .tracking:
+            if menuFamily != .viture || viture?.hasUsableOrientation != true { statusLine.title = t(.sessionTracking) }
         case .capturing: statusLine.title = t(.sessionCapturing)
         case .presenting: statusLine.title = t(.sessionPresenting)
         case .ready: break
@@ -3193,9 +3218,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let yaw = yp.yaw * 180 / .pi
         let pitch = yp.pitch * 180 / .pi
         let fov = renderer?.verticalFOV ?? 0
-        if let viture, let pose = viture.pose() {
-            let position = pose.position
-            statusText = String(format: t(.statusViture), pose.isStable ? "✓" : "✗",
+        if let viture, viture.hasUsableOrientation {
+            let position = renderer?.currentHeadOffset ?? .zero
+            let mode = usesSixDofPosition ? (viture.diagnostics.positionReady ? "6DoF" : t(.statusVitureWaitingPosition)) : "3DoF"
+            statusText = String(format: t(.statusViture), mode,
                                 yaw, pitch, scene.screens.count, fov,
                                 position.x, position.y, position.z)
         } else if viture != nil {

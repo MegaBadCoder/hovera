@@ -3,10 +3,10 @@ import simd
 
 /// Ориентация VIO с кратковременным продолжением поворота по гироскопу.
 ///
-/// Устойчивая поза задаёт ориентацию напрямую. При потере устойчивости гироскоп
-/// продолжает поворот не дольше `maximumGyroDuration`, затем ориентация сохраняется
-/// до следующей устойчивой позы. До первой устойчивой позы используется последняя
-/// доступная ориентация SDK без интеграции гироскопа.
+/// До первой устойчивой позы используется ориентация SDK без интеграции гироскопа.
+/// При потере устойчивости сохраняется относительное вращение по доступным
+/// измерениям SDK. Самостоятельное продолжение по гироскопу ограничено во времени.
+/// При восстановлении значительное расхождение с новой опорой устраняется плавно.
 public struct VitureOrientationFusion: Sendable {
     /// Максимальная длительность поворота по гироскопу без устойчивой позы, секунды.
     public static let maximumGyroDuration = 0.25
@@ -14,11 +14,30 @@ public struct VitureOrientationFusion: Sendable {
     public var biasLearnSpeed = 0.05
     /// Постоянная времени обучения нуля гироскопа, секунды.
     public var biasTimeConstant = 4.0
+    /// Время последнего принятого измерения или поворота по гироскопу, секунды.
+    public private(set) var lastOrientationTime: Double?
+
+    private struct Reference: Sendable {
+        let pose: simd_quatd
+        let output: simd_quatd
+        let time: Double
+    }
 
     private var orientation: simd_quatd?
     private var bias = SIMD3<Double>.zero
     private var lastUpdate: Double?
     private var lastStableTime: Double?
+    private var reference: Reference?
+    private var alignment: simd_quatd?
+    private static let maximumSampleGap = 0.1
+    private static let maximumTurnRate = 16.0
+    private static let minimumGyroSpeed = 0.02
+    private static let motionToleranceFactor = 4.0
+    private static let immediateCorrection = 0.5 * Double.pi / 180
+    private static let maximumCorrectionRate = 1.0
+    private static let correctionTimeConstant = 0.12
+    private static let maximumRecoveryStep = 1.0 / 60
+    private static let movingCorrectionFraction = 0.04
 
     public init() {}
 
@@ -30,6 +49,9 @@ public struct VitureOrientationFusion: Sendable {
         orientation = nil
         lastUpdate = nil
         lastStableTime = nil
+        lastOrientationTime = nil
+        reference = nil
+        alignment = nil
     }
 
     /// Возвращает оставшийся допустимый горизонт предсказания в секундах.
@@ -52,38 +74,103 @@ public struct VitureOrientationFusion: Sendable {
     /// - Returns: ориентация для кадра.
     public mutating func update(pose: simd_quatd?, stable: Bool, gyro: SIMD3<Double>?, time: Double,
                                 still: Bool = false) -> simd_quatd? {
+        guard time.isFinite, time >= (lastUpdate ?? time) else { return orientation }
         let previousTime = lastUpdate ?? time
-        let dt = max(0, min(0.1, time - previousTime))
+        let dt = max(0, min(Self.maximumSampleGap, time - previousTime))
         lastUpdate = time
+        let pose = pose.flatMap { abs(simd_length_squared($0.vector) - 1) < 0.001 ? simd_normalize($0) : nil }
+        let gyro = gyro.flatMap { length($0) <= Self.maximumTurnRate ? $0 : nil }
 
         if let gyro, dt > 0, (stable || still), length(gyro) < biasLearnSpeed {
             let alpha = 1 - exp(-dt / max(0.01, biasTimeConstant))
             bias += (gyro - bias) * alpha
         }
 
+        let rate = gyro.map { $0 - bias }
         if let pose, stable {
-            orientation = pose
+            if let lastStableTime, let orientation,
+               previousTime > lastStableTime || time - lastStableTime > Self.maximumSampleGap {
+                let expected = Self.advanced(orientation, rate: rate, duration: min(dt, Self.maximumRecoveryStep))
+                let difference = simd_normalize(expected * pose.inverse)
+                alignment = Self.angle(difference) > Self.immediateCorrection ? difference : nil
+            }
+            let output = align(pose, dt: min(dt, Self.maximumRecoveryStep), rate: rate)
+            orientation = output
+            lastOrientationTime = time
             lastStableTime = time
-            return pose
+            reference = Reference(pose: pose, output: output, time: time)
+            return output
         }
 
         guard let lastStableTime else {
-            if let pose { orientation = pose }
+            if let pose {
+                orientation = pose
+                lastOrientationTime = time
+            }
             return orientation
         }
-        guard var current = orientation else { return nil }
+        guard let current = orientation else { return nil }
 
+        if let reference, let pose, time - reference.time <= Self.maximumSampleGap {
+            let delta = simd_normalize(reference.pose.inverse * pose)
+            let angle = Self.angle(delta)
+            if angle > 1e-9, Self.plausible(delta, angle: angle, rate: rate, duration: time - reference.time) {
+                let output = simd_normalize(reference.output * delta)
+                orientation = output
+                lastOrientationTime = time
+                self.reference = Reference(pose: pose, output: output, time: time)
+                return output
+            }
+            if angle > 1e-9 || (rate.map { length($0) } ?? 0) < Self.minimumGyroSpeed { self.reference = nil }
+        } else if let reference, time - reference.time > Self.maximumSampleGap {
+            self.reference = nil
+        }
         let integrationEnd = min(time, lastStableTime + Self.maximumGyroDuration)
         let integrationTime = max(0, integrationEnd - (time - dt))
-        if let gyro, integrationTime > 0 {
-            let rate = gyro - bias
-            let angle = length(rate) * integrationTime
-            if angle > 1e-9 {
-                current = simd_normalize(current * simd_quatd(angle: angle, axis: normalize(rate)))
-            }
-            orientation = current
+        let output = Self.advanced(current, rate: rate, duration: integrationTime)
+        if rate != nil, integrationTime > 0 {
+            orientation = output
+            lastOrientationTime = integrationEnd
         }
+        if reference == nil, let pose { reference = Reference(pose: pose, output: output, time: time) }
+        return output
+    }
 
-        return current
+    private static func advanced(_ orientation: simd_quatd, rate: SIMD3<Double>?, duration: Double) -> simd_quatd {
+        guard let rate, duration > 0 else { return orientation }
+        let speed = length(rate)
+        guard speed * duration > 1e-9 else { return orientation }
+        return simd_normalize(orientation * simd_quatd(angle: speed * duration, axis: rate / speed))
+    }
+
+    private static func angle(_ delta: simd_quatd) -> Double {
+        2 * atan2(length(delta.imag), abs(delta.real))
+    }
+
+    private static func plausible(_ delta: simd_quatd, angle: Double, rate: SIMD3<Double>?, duration: Double) -> Bool {
+        guard duration > 0, angle <= maximumTurnRate * duration else { return false }
+        guard let rate else { return true }
+        let speed = length(rate)
+        let predictedAngle = speed * duration
+        let axis = delta.real < 0 ? -delta.imag : delta.imag
+        return speed >= minimumGyroSpeed && dot(axis, rate) > 0.5 * length(axis) * speed
+            && angle >= predictedAngle / motionToleranceFactor
+            && angle <= predictedAngle * motionToleranceFactor + 0.001
+    }
+
+    private mutating func align(_ pose: simd_quatd, dt: Double, rate: SIMD3<Double>?) -> simd_quatd {
+        guard let alignment else { return pose }
+        let angle = Self.angle(alignment)
+        guard angle > 1e-7 else {
+            self.alignment = nil
+            return pose
+        }
+        let speed = rate.map { length($0) } ?? 0
+        let limit = speed > 0.05
+            ? min(Self.maximumCorrectionRate, Self.movingCorrectionFraction * speed) : Self.maximumCorrectionRate
+        let fraction = min(1 - exp(-dt / Self.correctionTimeConstant), limit * dt / angle)
+        let correction = simd_slerp(alignment, simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), fraction)
+        self.alignment = correction
+        return simd_normalize(correction * pose)
     }
 }

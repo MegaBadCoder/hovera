@@ -137,7 +137,7 @@ cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleShortVersionString</key><string>0.4.3</string>
-  <key>CFBundleVersion</key><string>14</string>
+  <key>CFBundleVersion</key><string>15</string>
   <key>LSEnvironment</key>
   <dict>
     <key>HOVERA_VITURE_IMU_PREDICTION</key><string>1</string>
