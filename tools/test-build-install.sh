@@ -311,6 +311,28 @@ else
   show_log
 fi
 
+fixture concurrent-install
+parallel_build() {
+  local case_dir="$case_dir/$1" log="$case_dir/$1.log"
+  mkdir -p "$case_dir"
+  run_build
+}
+parallel_build first &
+first_pid=$!
+parallel_build second &
+second_pid=$!
+parallel_build third &
+third_pid=$!
+for pid in $first_pid $second_pid $third_pid; do
+  if ! wait "$pid"; then ko "concurrent-install: ошибка установки"; fi
+done
+check "созданы две независимые резервные копии" previous_count_is 2
+check "подпись установленного приложения действительна" signed "$app"
+check "нет вложенных приложений" missing "$app/RayDesk.app"
+for saved in "$install_root"/RayDesk.app.previous.*(N/); do
+  check "подпись резервной копии действительна" signed "$saved"
+done
+
 fixture interrupted-swap
 seed_old_app
 mkdir -p "$case_dir/bin"

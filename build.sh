@@ -34,29 +34,6 @@ remove_temp_tree() {
   command rm -r -- "$target"
 }
 
-swap_paths() {
-  python3 - "$1" "$2" <<'SWAP'
-import ctypes, os, sys
-libc = ctypes.CDLL(None, use_errno=True)
-renamex_np = libc.renamex_np
-renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-renamex_np.restype = ctypes.c_int
-if renamex_np(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000002) != 0:
-    errno = ctypes.get_errno()
-    raise OSError(errno, os.strerror(errno))
-SWAP
-}
-
-previous_path() {
-  local base="$APP_DIR/${APP:t}.previous.$(date -u +%Y%m%dT%H%M%SZ)"
-  local candidate=$base counter=1
-  while [[ -e "$candidate" ]]; do
-    candidate="$base-$counter"
-    counter=$(( counter + 1 ))
-  done
-  print -r -- "$candidate"
-}
-
 verify_app() {
   local target=$1
   codesign --verify --strict "$target" || return 1
@@ -198,13 +175,40 @@ fi
 codesign --force --sign "$IDENTITY" "$STAGED_APP"
 verify_app "$STAGED_APP" || fail "подпись собранного приложения не проверяется: $STAGED_APP"
 
-if [[ -e "$APP" ]]; then
-  PREVIOUS=$(previous_path)
-  mv "$STAGED_APP" "$PREVIOUS" || fail "не удалось подготовить замену $APP"
-  swap_paths "$PREVIOUS" "$APP" || fail "проверьте обе сборки после ошибки обмена: $APP и $PREVIOUS"
-  print "Готово: $APP"
-  print "Прежняя сборка: $PREVIOUS"
-else
-  mv "$STAGED_APP" "$APP" || fail "не удалось установить приложение: $APP"
-  print "Готово: $APP"
-fi
+python3 - "$STAGED_APP" "$APP" <<'INSTALL'
+import ctypes, datetime, itertools, os, pathlib, plistlib, sys
+
+RENAME_SWAP = 2
+RENAME_EXCL = 4
+rename = ctypes.CDLL(None, use_errno=True).renamex_np
+rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+rename.restype = ctypes.c_int
+
+def move(source, target, flags):
+    if rename(os.fsencode(source), os.fsencode(target), flags) != 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code), str(target))
+
+def identifier(app):
+    with (app / "Contents/Info.plist").open("rb") as stream:
+        return plistlib.load(stream)["CFBundleIdentifier"]
+
+staged, app = map(pathlib.Path, sys.argv[1:])
+try:
+    move(staged, app, RENAME_EXCL)
+except FileExistsError:
+    if app.is_symlink() or identifier(app) != identifier(staged):
+        sys.exit(f"Нельзя заменить чужое приложение: {app}")
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    for index in itertools.count():
+        suffix = f"-{index}" if index else ""
+        previous = app.with_name(f"{app.name}.previous.{stamp}{suffix}")
+        try:
+            move(staged, previous, RENAME_EXCL)
+            break
+        except FileExistsError:
+            continue
+    move(previous, app, RENAME_SWAP)
+    print(f"Прежняя сборка: {previous}")
+print(f"Готово: {app}")
+INSTALL
