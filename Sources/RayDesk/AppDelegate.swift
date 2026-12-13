@@ -3080,9 +3080,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log("VITURE callback: received=\(counts.received) processed=\(counts.processed) rejected=\(counts.rejected)")
         }
         if let state = renderer?.independentReprojection?.snapshot {
-            log(String(format: "ATW presented=%d submitted=%d reused=%d dropped=%d errors=%d age=%.1fms maxAge=%.1fms maxGap=%.1fms",
+            log(String(format: "ATW presented=%d submitted=%d reused=%d dropped=%d errors=%d age=%.1fms maxAge=%.1fms maxGap=%.1fms uncoveredFrames=%d",
                        state.presented, state.submitted, state.reused, state.dropped, state.failed,
-                       state.frameAge * 1000, state.maximumFrameAge * 1000, state.maximumPresentGap * 1000))
+                       state.frameAge * 1000, state.maximumFrameAge * 1000, state.maximumPresentGap * 1000,
+                       state.uncoveredFrames))
             let sampleToPresent = state.presented > 0
                 ? String(format: "%.2fms", (state.lastPresentedTime - state.sampleTime) * 1000) : "n/a"
             log(String(format: "ATW adaptive=%@ vsync=%@ switches=%d targetLead=%.2fms sampleToPresent=%@ presentedSync=%@ horizon=%.2fms timeResidual=%.2fms",

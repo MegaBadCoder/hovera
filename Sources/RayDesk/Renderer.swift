@@ -436,7 +436,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             aspect: Float(size.width / size.height) * overscan.x / overscan.y,
             near: 0.05, far: 100
         )
-        let rotationOnly = simd_float4x4(simd_quatf(vector: SIMD4<Float>(head.inverse.vector)))
+        var sceneHead = head
+        if writingPool != nil, worldLockedPresentation, external != nil, let independentSource,
+           let state = independentReprojection?.snapshot, state.epoch == independentEpoch {
+            sceneHead = state.sceneOrientation(at: now, refreshPeriod: presentationRefreshPeriod,
+                                               scanout: scanoutEnabled, source: independentSource,
+                                               calibration: calibration) ?? head
+        }
+        let rotationOnly = simd_float4x4(simd_quatf(vector: SIMD4<Float>(sceneHead.inverse.vector)))
         let offset = currentHeadOffset
         let viewMatrix = rotationOnly * .translation(SIMD3(Float(-offset.x), Float(-offset.y), Float(-offset.z)))
 
@@ -498,7 +505,7 @@ final class Renderer: NSObject, MTKViewDelegate {
                 source = .rayNeo(filter, bias: headPipeline.predictionBias,
                                  limit: headPipeline.maxPrediction, fallback: headPipeline.predictionSeconds)
             }
-            let frame = ReprojectionFrame(orientation: head, position: currentHeadOffset,
+            let frame = ReprojectionFrame(orientation: sceneHead, position: currentHeadOffset,
                                           verticalFOV: Float(verticalFOV * .pi / 180), calibration: calibration,
                                           source: source, worldLocked: worldLockedPresentation,
                                           smoothing: worldLockSmoothing, adaptiveVSync: adaptiveVSync, restSmoothing: restSmoothing,

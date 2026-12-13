@@ -106,6 +106,13 @@ struct ReprojectionFrame {
 
 typealias ReprojectionFramePool = CompletedFramePool<RotationalCompositor.Target, ReprojectionFrame>
 
+extension RotationalReprojection {
+    var coversDisplayCorners: Bool {
+        textureCoordinate(at: SIMD2(0, 0)) != nil && textureCoordinate(at: SIMD2(1, 0)) != nil
+            && textureCoordinate(at: SIMD2(0, 1)) != nil && textureCoordinate(at: SIMD2(1, 1)) != nil
+    }
+}
+
 final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
     static let maximumDrawableCount = 2
     let timings = FrameTimeline(capacity: 240)
@@ -116,6 +123,7 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
         var reused = 0
         var failed = 0
         var dropped = 0
+        var uncoveredFrames = 0
         var frameAge = 0.0
         var maximumFrameAge = 0.0
         var maximumPresentGap = 0.0
@@ -145,6 +153,20 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
         var blockedUpdates = 0
         var outstandingGPUCommands = 0
         var pacing: PresentationFramePacer.Snapshot?
+
+        func sceneOrientation(at now: Double, refreshPeriod: Double, scanout: Bool,
+                              source: ReprojectionPoseSource, calibration: ViewCalibration) -> simd_quatd? {
+            let delay = lastPresentedTime - sampleTime
+            guard external, source.external, source.predictsFromOrientation, refreshPeriod.isFinite, refreshPeriod > 0,
+                  (0..<0.1).contains(now - lastPresentedTime), (0..<0.05).contains(delay) else { return nil }
+            let target = now + delay + refreshPeriod * (scanout ? 1.5 : 1)
+            guard let pose = source.sample(target), pose.isStable, let rate = pose.bodyAngularVelocity,
+                  pose.horizon > 0, pose.horizon <= pose.maximumPredictionHorizon else { return nil }
+            let speed = length(rate)
+            guard speed.isFinite, speed > 1e-6 else { return nil }
+            let turn = simd_quatd(angle: speed * pose.horizon, axis: rate / speed)
+            return calibration.apply(to: simd_normalize(pose.orientation * turn))
+        }
     }
 
     private let queue: MTLCommandQueue
@@ -408,6 +430,7 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
             let age = now - frame.created
             let angle = 2 * acos(min(1, abs(simd_dot(frame.orientation.vector, head.vector))))
             let displayHead = head
+            let covered = warp.coversDisplayCorners
             let scanoutAngle = length(worldLockPrediction.predictionAngularVelocity) * scanout.duration
             let restStabilizing = frame.worldLocked && restPresentation.isSmoothing
             let restCorrection = frame.worldLocked ? restPresentation.correctionRadians : 0
@@ -476,6 +499,7 @@ final class AsyncReprojection: NSObject, CAMetalDisplayLinkDelegate, @unchecked 
                         state.pacing = pacing
                     }
                     state.presented += 1
+                    if !covered { state.uncoveredFrames += 1 }
                     if state.lastPresentedTime > 0 {
                         state.maximumPresentGap = max(state.maximumPresentGap, time - state.lastPresentedTime)
                     }
