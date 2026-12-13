@@ -35,3 +35,10 @@ import RayDeskCore
     #expect(monitor.update(visible: false, rayNeo: false, count: 0, at: 9) == .keep)
     #expect(monitor.update(visible: true, rayNeo: false, count: 0, at: 10) == .restore)
 }
+
+@Test func aPanelWithoutFirstFrameCanBeRemovedOnlyWithMatchingSlots() {
+    #expect(SessionReadiness.capturing.canRemove(expected: 3, allocated: 3))
+    #expect(!SessionReadiness.capturing.canRemove(expected: 3, allocated: 0))
+    #expect(!SessionReadiness.capturing.canRemove(expected: 1, allocated: 1))
+    #expect(!SessionReadiness.waiting.canRemove(expected: 3, allocated: 3))
+}

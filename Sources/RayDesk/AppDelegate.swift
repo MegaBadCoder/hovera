@@ -36,6 +36,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var capturePermissionPending = false
     private var presentationRate = 0
     private var panelRecovery = PanelRecovery()
+    private var canRemovePanel: Bool {
+        readiness.canRemove(expected: scene.screens.count, allocated: slots.count) && mouseTap?.isDraggingScreen != true
+    }
+
     private var canEditPanels: Bool {
         readiness.canEdit(expected: scene.screens.count, allocated: slots.count)
     }
@@ -1208,7 +1212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func removeScreen() {
-        guard canEditPanels, scene.screens.count > 1, mouseTap?.isDraggingScreen != true else { return }
+        guard canRemovePanel else { return }
         if primaryVirtualIndex == slots.count - 1 {
             primaryVirtualIndex = nil
             UserDefaults.standard.set(-1, forKey: "primaryVirtualIndex")
@@ -2532,7 +2536,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(addScreen): return canEditPanels && slots.count < scene.maxScreens
-        case #selector(removeScreen): return canEditPanels && slots.count > 1 && mouseTap?.isDraggingScreen != true
+        case #selector(removeScreen): return canRemovePanel
         case #selector(toggleMacScreenOff): return readiness.isReady || macScreenOff
         case #selector(togglePrimaryScreen), #selector(warpCursorToGaze), #selector(moveWindowToGaze),
              #selector(toggleFocusZoom), #selector(swapScreensByGaze): return canEditPanels

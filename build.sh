@@ -117,7 +117,9 @@ cleanup() {
     remove_temp_tree "$STAGE_ROOT" "$APP_DIR" '.raydesk-install.*' || true
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 mkdir -p "$SCRATCH"
 if [[ -n "$BUILD_CMD" ]]; then
@@ -197,12 +199,9 @@ codesign --force --sign "$IDENTITY" "$STAGED_APP"
 verify_app "$STAGED_APP" || fail "подпись собранного приложения не проверяется: $STAGED_APP"
 
 if [[ -e "$APP" ]]; then
-  swap_paths "$STAGED_APP" "$APP" || fail "не удалось атомарно заменить $APP"
   PREVIOUS=$(previous_path)
-  if ! mv "$STAGED_APP" "$PREVIOUS"; then
-    STAGE_ROOT=
-    fail "приложение установлено, но прежнюю сборку не удалось перенести: $STAGED_APP"
-  fi
+  mv "$STAGED_APP" "$PREVIOUS" || fail "не удалось подготовить замену $APP"
+  swap_paths "$PREVIOUS" "$APP" || fail "проверьте обе сборки после ошибки обмена: $APP и $PREVIOUS"
   print "Готово: $APP"
   print "Прежняя сборка: $PREVIOUS"
 else

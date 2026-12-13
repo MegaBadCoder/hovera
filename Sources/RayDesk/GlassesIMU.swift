@@ -114,7 +114,7 @@ struct RayNeoRecovery {
             return .sendStartCommand
         }
         guard needsManagerReopen, now >= nextAttemptAt else { return nil }
-        scheduleRetry(at: now)
+        needsManagerReopen = false
         return .reopenManager
     }
 
@@ -154,7 +154,11 @@ final class GlassesIMU {
     private var stopped = false
     private var compassFitter: HardIronFitter?
     var recorder: IMURecorder?
-    var sampleSink: ((IMUSample) -> Void)?
+    private var sink: ((IMUSample) -> Void)?
+    var sampleSink: ((IMUSample) -> Void)? {
+        get { lock.withLock { sink } }
+        set { lock.withLock { sink = newValue } }
+    }
 
     init(filter: OrientationFilter) {
         self.filter = filter
@@ -180,7 +184,7 @@ final class GlassesIMU {
     /// остановка обнуляют отметку, поэтому после них признак ложный.
     var hasFreshSamples: Bool {
         lock.withLock {
-            guard let lastSampleTime else { return false }
+            guard !stopped, let lastSampleTime else { return false }
             return ProcessInfo.processInfo.systemUptime - lastSampleTime <= RayNeoRecovery.Thresholds.standard.freshSample
         }
     }
@@ -296,7 +300,7 @@ final class GlassesIMU {
     }
 
     private func watchdogFired() {
-        guard !isStopped else { return }
+        guard !isStopped else { CFRunLoopStop(CFRunLoopGetCurrent()); return }
         let now = uptime
         guard let action = recovery.poll(at: now) else { return }
         switch action {
@@ -362,6 +366,7 @@ final class GlassesIMU {
 
     private func markConnected() {
         lock.withLock {
+            guard !stopped else { return }
             connected = true
             lastSampleTime = nil
             samplesSinceLastRead = 0
@@ -415,10 +420,12 @@ final class GlassesIMU {
         guard !isStopped, let sample = decoder.decode(report) else { return }
         recorder?.record(sample)
         sampleSink?(sample)
+        guard !isStopped else { return }
         filter.update(gyro: sample.gyro, accel: sample.accel, magnetometer: sample.magnetometer, temperature: sample.temperature, dt: sample.dt)
         let now = uptime
         recovery.sample(at: now)
         lock.withLock {
+            guard !stopped else { return }
             measuredTemperature = sample.temperature
             lastSampleTime = now
             samplesSinceLastRead += 1

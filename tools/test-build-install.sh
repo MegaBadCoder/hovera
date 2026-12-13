@@ -311,6 +311,24 @@ else
   show_log
 fi
 
+fixture interrupted-swap
+seed_old_app
+mkdir -p "$case_dir/bin"
+export REAL_PYTHON=$(command -v python3)
+cat > "$case_dir/bin/python3" <<'STUB'
+#!/bin/zsh
+"$REAL_PYTHON" "$@" || exit 1
+if [[ $# == 3 && "$1" == "-" ]]; then exit 143; fi
+STUB
+chmod +x "$case_dir/bin/python3"
+if PATH="$case_dir/bin:$PATH" run_build_failing; then
+  check "после обмена осталась прежняя сборка" previous_file_exists "Contents/Resources/seed.txt"
+  check "новая сборка установлена до сбоя" signed "$app"
+  check "очистка безопасна после обмена" no_staging
+else
+  ko "interrupted-swap: не воспроизведён сбой после обмена"
+fi
+
 fixture repeat-install
 if run_build; then
   print -r -- "первая установка" > "$app/Contents/Resources/run1.txt"

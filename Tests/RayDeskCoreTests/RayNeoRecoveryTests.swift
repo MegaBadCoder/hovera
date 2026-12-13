@@ -121,10 +121,13 @@ struct RayNeoRecoveryTests {
         recovery.managerOpenFailed(at: 0)
         #expect(recovery.poll(at: 0.4) == nil)
         #expect(recovery.poll(at: 0.55) == .reopenManager)
+        recovery.managerOpenFailed(at: 0.56)
         #expect(recovery.poll(at: 0.9) == nil)
         #expect(recovery.poll(at: 1.6) == .reopenManager)
         recovery.managerOpenFailed(at: 1.7)
-        recovery.managerOpened(at: 1.8)
+        #expect(recovery.poll(at: 3.5) == nil)
+        #expect(recovery.poll(at: 3.7) == .reopenManager)
+        recovery.managerOpened(at: 3.8)
         #expect(recovery.poll(at: 100) == nil)
     }
 
@@ -144,4 +147,12 @@ struct RayNeoRecoveryTests {
         feed(imu, rayNeoFrame(tick: 1_168))
         #expect(!imu.hasFreshSamples)
     }
+}
+
+@Test func stopDuringSampleDoesNotRestoreFreshness() {
+    let imu = GlassesIMU(filter: OrientationFilter())
+    imu.sampleSink = { [weak imu] _ in imu?.stop() }
+    feed(imu, rayNeoFrame(tick: 1_000))
+    feed(imu, rayNeoFrame(tick: 1_084))
+    #expect(!imu.hasFreshSamples)
 }

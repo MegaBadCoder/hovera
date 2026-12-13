@@ -18,6 +18,10 @@ enum SessionReadiness: Equatable {
         return false
     }
 
+    func canRemove(expected: Int, allocated: Int) -> Bool {
+        (isReady || self == .capturing) && expected > 1 && expected == allocated
+    }
+
     func canEdit(expected: Int, allocated: Int) -> Bool {
         isReady && expected > 0 && expected == allocated
     }
