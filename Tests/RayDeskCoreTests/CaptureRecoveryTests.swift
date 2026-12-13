@@ -20,7 +20,8 @@ struct CaptureRecoveryTests {
         #expect(recovery.fail(first, because: .streamError) == nil)
         let frameAfterTimeout = recovery.receiveFrame(from: first)
         #expect(!frameAfterTimeout)
-        let second = try #require(recovery.retry(after: first))
+        let retry = recovery.retry(after: first)
+        let second = try #require(retry)
         #expect(recovery.retry(after: first) == nil)
         let frameFromOldStream = recovery.receiveFrame(from: first)
         let frameFromNewStream = recovery.receiveFrame(from: second)
@@ -35,7 +36,8 @@ struct CaptureRecoveryTests {
         for delay in [1.0, 2, 4, 8, 8] {
             #expect(recovery.fail(attempt, because: .streamError) == delay)
             let failed = attempt
-            attempt = try #require(recovery.retry(after: failed))
+            let retry = recovery.retry(after: failed)
+            attempt = try #require(retry)
         }
         let accepted = recovery.receiveFrame(from: attempt)
         #expect(accepted)
