@@ -289,6 +289,127 @@ extension VitureIntegrationTests {
             #expect(sdk.trace == 12456)
         }
 
+        @Test(arguments: [Int32(2), 3])
+        func startupFailurePreservesSDKCode(stage: Int32) throws {
+            let sdk = try TestVitureSDK()
+            sdk.fail(at: stage)
+            do {
+                let tracker = try start(sdk, TrackerClock())
+                stop(tracker)
+                Issue.record("SDK запустился после отказа")
+            } catch VitureTracker.StartError.startupFailed(let operation, let code) {
+                #expect(operation == (stage == 2 ? "initialize" : "start"))
+                #expect(code == (stage == 2 ? -23 : 47))
+            }
+            #expect(sdk.trace == (stage == 2 ? 12456 : 123456))
+        }
+
+        @Test func frozenUnstablePoseTriggersRestartDuringMotion() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            tracker.usesFusion = true
+            tracker.poll()
+            let mode = sdk.symbol("test_pose_mode", as: (@convention(c) (Int32) -> Void).self)
+            mode(2)
+            let emit = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            let rotation = sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)
+            for index in 0..<120 {
+                clock.time += 1.0 / 120
+                let sign: Float = index.isMultiple(of: 2) ? 1 : -1
+                rotation(sign, sign * Float(index % 3) * 0.0001)
+                emit(1, clock.time)
+                tracker.poll()
+            }
+            #expect(tracker.shouldRestart)
+            #expect(tracker.predictionFailureCount == 0)
+            mode(1)
+            tracker.poll()
+            #expect(tracker.shouldRestart)
+            mode(0)
+            tracker.poll()
+            #expect(!tracker.shouldRestart)
+        }
+
+        @Test(arguments: [false, true])
+        func unstablePoseDoesNotTriggerRestartWithoutSustainedMismatch(poseMoves: Bool) throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            sdk.symbol("test_pose_mode", as: (@convention(c) (Int32) -> Void).self)(2)
+            let emit = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            let rotation = sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)
+            for index in 0..<360 {
+                clock.time += 1.0 / 120
+                if poseMoves {
+                    let halfAngle = Float(index) / 240
+                    rotation(cos(halfAngle), sin(halfAngle))
+                }
+                emit(poseMoves || index % 60 < 12 ? 1 : 0.02, clock.time)
+                tracker.poll()
+                #expect(!tracker.shouldRestart)
+            }
+        }
+
+        @Test func outOfOrderIMUDoesNotReplaceLatestSample() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            let emit = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            emit(0, clock.time)
+            clock.time += 0.2
+            emit(1, clock.time - 1)
+            #expect(tracker.latestIMU?.angularVelocity == .zero)
+        }
+
+        @Test func usablePoseRequiresFreshStableOrientation() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            let mode = sdk.symbol("test_pose_mode", as: (@convention(c) (Int32) -> Void).self)
+            let rotation = sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)
+            #expect(!tracker.hasUsablePose)
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            clock.time += 0.16
+            #expect(!tracker.hasUsablePose)
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            rotation(0, 0)
+            tracker.poll()
+            #expect(!tracker.hasUsablePose)
+            rotation(1, 0)
+            mode(2)
+            tracker.poll()
+            #expect(!tracker.hasUsablePose)
+            mode(0)
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            mode(1)
+            tracker.poll()
+            #expect(!tracker.hasUsablePose)
+        }
+
+        @Test func disconnectedTrackerDoesNotAcceptFurtherPoses() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock, connected: { clock.time < 102 })
+            defer { stop(tracker) }
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            clock.time += 2.1
+            tracker.poll()
+            #expect(!tracker.isConnected)
+            #expect(!tracker.hasUsablePose)
+            clock.time += 0.01
+            tracker.poll()
+            #expect((tracker.poseAge ?? 0) > 2)
+        }
+
         @Test func stoppedTrackerIsReleased() throws {
             let sdk = try TestVitureSDK()
             weak var released: VitureTracker?
@@ -314,8 +435,12 @@ extension VitureIntegrationTests {
             tracker.stop { done.signal() }
             #expect(done.wait(timeout: .now()) == .timedOut)
             #expect(tracker.pose() == nil)
+            #expect(!tracker.hasUsablePose)
+            sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)(1, 100)
+            #expect(tracker.latestIMU == nil)
             sdk.symbol("test_release_pose", as: (@convention(c) () -> Void).self)()
             #expect(done.wait(timeout: .now() + 2) == .success)
+            #expect(!tracker.hasUsablePose)
             #expect(sdk.symbol("test_overlapping_control", as: (@convention(c) () -> Int32).self)() == 0)
             #expect(sdk.trace == 123456)
         }

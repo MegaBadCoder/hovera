@@ -62,6 +62,15 @@ extension VitureIntegrationTests {
             #expect(sdk.trace == 123456)
         }
 
+        @Test func failedInitializationStillShutsDown() throws {
+            let sdk = try TestVitureSDK()
+            sdk.fail(at: 2)
+            let device = try #require(sdk.library.createDevice(productID: 0x1104))
+            #expect(!device.initialize())
+            device.close()
+            #expect(sdk.trace == 12456)
+        }
+
         @Test func destroyingDeviceReleasesCallbacks() throws {
             final class Token {}
             let sdk = try TestVitureSDK()

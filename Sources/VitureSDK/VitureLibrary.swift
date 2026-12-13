@@ -189,6 +189,10 @@ public final class VitureLibrary: @unchecked Sendable {
         var poseStatus: Int32 = 0
         let result = getPoseFunction(handle, &values, predictTime, &poseStatus)
         guard result == 0 else { return nil }
+        let rotation = values[3...6]
+        guard rotation.allSatisfy(\.isFinite), rotation.contains(where: { $0 != 0 }) else {
+            return (nil, poseStatus)
+        }
         let pose = values.withUnsafeBufferPointer { buffer in
             ViturePose(floats: buffer.baseAddress!, timestamp: 0, isStable: poseStatus == 0)
         }
@@ -287,17 +291,27 @@ public final class VitureDevice: @unchecked Sendable {
     ///   - cacheDirectory: куда SDK кладёт кеш калибровки; `nil` — выбор SDK.
     /// - Returns: `true`, если инициализация прошла.
     public func initialize(config: String? = nil, cacheDirectory: String? = nil) -> Bool {
-        guard let handle else { return false }
-        return library.initialize(handle, config: config, cacheDirectory: cacheDirectory) == 0
+        initializeCode(config: config, cacheDirectory: cacheDirectory) == 0
+    }
+
+    /// Готовит SDK к работе с указанной конфигурацией и каталогом кеша.
+    /// Возвращает исходный код SDK: 0 при успехе, `nil` после закрытия устройства.
+    public func initializeCode(config: String? = nil, cacheDirectory: String? = nil) -> Int32? {
+        guard let handle else { return nil }
+        return library.initialize(handle, config: config, cacheDirectory: cacheDirectory)
     }
 
     /// Запускает поток данных устройства.
     @discardableResult
     public func start() -> Bool {
-        guard let handle else { return false }
+        startCode() == 0
+    }
+
+    /// Запускает поток данных. Возвращает код SDK: 0 при успехе, `nil` после закрытия устройства.
+    public func startCode() -> Int32? {
+        guard let handle else { return nil }
         didStop = false
-        let result = library.start(handle) == 0
-        return result
+        return library.start(handle)
     }
 
     /// Останавливает поток данных, не уничтожая устройство.

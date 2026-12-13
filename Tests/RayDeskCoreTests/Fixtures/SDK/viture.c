@@ -11,6 +11,7 @@ static int trace;
 static int failure;
 static int pose_mode;
 static float pose_position[3];
+static float pose_rotation[2] = {1, 0};
 static float reset_position_x;
 static float film = 0.75f;
 static int film_writes;
@@ -28,6 +29,7 @@ int test_trace(void) { return trace; }
 void test_failure(int value) { failure = value; }
 void test_pose_mode(int value) { pose_mode = value; }
 void test_pose_position(float x, float y, float z) { pose_position[0] = x; pose_position[1] = y; pose_position[2] = z; }
+void test_pose_rotation(float w, float y) { pose_rotation[0] = w; pose_rotation[1] = y; }
 float test_reset_position_x(void) { return reset_position_x; }
 int test_film_writes(void) { return film_writes; }
 float test_film(void) { return film; }
@@ -36,8 +38,8 @@ void test_emit_imu(float rate, double time) {
     if (imu_callback) imu_callback(values, time);
 }
 void *xr_device_provider_create(int product) { trace = trace * 10 + 1; return malloc(1); }
-int xr_device_provider_initialize(void *h, const char *config, const char *cache) { trace = trace * 10 + 2; return failure == 2 ? -1 : 0; }
-int xr_device_provider_start(void *h) { trace = trace * 10 + 3; return failure == 3 ? -1 : 0; }
+int xr_device_provider_initialize(void *h, const char *config, const char *cache) { trace = trace * 10 + 2; return failure == 2 ? -23 : 0; }
+int xr_device_provider_start(void *h) { trace = trace * 10 + 3; return failure == 3 ? 47 : 0; }
 int xr_device_provider_stop(void *h) { if (atomic_load(&pose_active)) atomic_store(&overlapping_control, 1); trace = trace * 10 + 4; return 0; }
 int xr_device_provider_shutdown(void *h) { trace = trace * 10 + 5; return 0; }
 void xr_device_provider_destroy(void *h) { trace = trace * 10 + 6; free(h); }
@@ -53,6 +55,8 @@ int xr_device_provider_get_gl_pose_carina(void *h, float *pose, double predict, 
     if (pose_mode == 1) return -1;
     for (int i = 0; i < 7; i++) pose[i] = i == 3 ? 1 : 0;
     for (int i = 0; i < 3; i++) pose[i] = pose_position[i];
+    pose[3] = pose_rotation[0];
+    pose[5] = pose_rotation[1];
     *status = pose_mode == 2 ? 1 : 0;
     return 0;
 }
