@@ -4,6 +4,10 @@
 /// не даёт добавить случай без перевода.
 public enum UIString: CaseIterable {
     case statusStarting
+    case sessionPresenting
+    case sessionCapturing
+    case sessionTracking
+    case sessionWaiting
     case statusError
     case statusLine
     case statusGyroBias
@@ -266,6 +270,10 @@ public enum UIString: CaseIterable {
     private var russian: String {
         switch self {
         case .statusStarting: "Запуск…"
+        case .sessionPresenting: "Ожидание показа в очках"
+        case .sessionCapturing: "Ожидание захвата панелей"
+        case .sessionTracking: "Ожидание данных трекера"
+        case .sessionWaiting: "Ожидание дисплея очков"
         case .statusError: "Ошибка — см. окно"
         case .statusLine: "IMU %@ %d Гц · взгляд %.0f° / %.0f° · экранов %d · FOV %.1f° · компас %@ · %.0f°"
         case .statusGyroBias: "ноль %.3f %.3f %.3f °/с"
@@ -519,6 +527,10 @@ public enum UIString: CaseIterable {
     private var english: String {
         switch self {
         case .statusStarting: "Starting…"
+        case .sessionPresenting: "Waiting for presentation"
+        case .sessionCapturing: "Waiting for panel capture"
+        case .sessionTracking: "Waiting for tracking data"
+        case .sessionWaiting: "Waiting for glasses display"
         case .statusError: "Error — see the window"
         case .statusLine: "IMU %@ %d Hz · gaze %.0f° / %.0f° · screens %d · FOV %.1f° · compass %@ · %.0f°"
         case .statusGyroBias: "zero %.3f %.3f %.3f °/s"

@@ -62,7 +62,7 @@ final class MainThreadWatchdog: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         let (paused, silent) = lock.withLock { (paused, now - lastBeat) }
         guard !paused, silent > limit else { return }
-        log(String(format: "ERROR watchdog: main thread stuck for %.1f s, exiting so the displays come back", silent))
+        NSLog("ERROR watchdog: main thread stuck for %.1f s, exiting so the displays come back", silent)
         _exit(3)
     }
 }

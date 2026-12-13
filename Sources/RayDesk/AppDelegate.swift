@@ -31,6 +31,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var autoTintMenuItem: NSMenuItem?
     private var terminating = false
     private var slots: [ScreenSlot] = []
+    private var readiness = SessionReadiness.waiting
+    private var deferredPanels: [ScreenPose] = []
+    private var capturePermissionPending = false
+    private var presentationRate = 0
+    private var panelRecovery = PanelRecovery()
+    private var canEditPanels: Bool {
+        readiness.canEdit(expected: scene.screens.count, allocated: slots.count)
+    }
     private var window: NSWindow?
     private var showsGlassesWindow = true
     private var glassesView: MTKView?
@@ -140,13 +148,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupHotkeys()
         setupMouseTap()
 
+        statusLine.title = t(.sessionWaiting)
         waitForGlasses(attempt: 0)
     }
 
     /// Экран очков появляется не мгновенно: после подключения и после смены режима дисплея система
     /// перечисляет его с задержкой. Поэтому запуск ждёт экран, а не завершается с первого взгляда.
     private static let glassesWaitStep = 0.5
-    private static let glassesWaitAttempts = 20
     /// Сколько ждать экран очков до первой жалобы в лог; дальше ждём молча.
     private static let glassesWaitLogEvery = 20
 
@@ -218,7 +226,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openGlassesWindowWhenReady(attempt: 0)
         }
 
-        statusTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refreshStatus() }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refreshStatus() }
+        RunLoop.main.add(timer, forMode: .common)
+        statusTimer = timer
 
     }
 
@@ -226,6 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// повторяется: одноразовая проверка здесь давала ложное «нет дисплея» и фатальное окно.
     private func openGlassesWindowWhenReady(attempt: Int) {
         do {
+            if slots.isEmpty, glassesScreen() != nil { restorePanels() }
             try openGlassesWindow()
             if attempt > 0 { log("glasses window opened after \(attempt) retries") }
             applyMacScreenOff()
@@ -234,14 +245,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 startCalibrationSession()
             }
         } catch GlassesError.screenMissing {
-            if attempt == 4, releasePanelIfRayNeoDisappeared() {
-                return
-            }
-            guard attempt < Self.glassesWaitAttempts else {
-                fail(t(.alertGlassesMissing))
-                NSApp.terminate(nil)
-                return
-            }
             if attempt == 0 {
                 log("glasses screen vanished before the window: retrying")
                 log("screens at retry: \(screensDescription())")
@@ -279,6 +282,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// ⌃⌥⇧B: гасит экран MacBook чёрной шторкой и убирает его из целей курсора.
     @objc private func toggleMacScreenOff() {
+        guard readiness.isReady || macScreenOff else { return }
         macScreenOff.toggle()
         UserDefaults.standard.set(macScreenOff, forKey: "macScreenOff")
         macOffItem?.state = macScreenOff ? .on : .off
@@ -289,7 +293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func applyMacScreenOff() {
-        guard macScreenOff, let id = builtInDisplayID(),
+        guard readiness.isReady, macScreenOff, let id = builtInDisplayID(),
               let screen = NSScreen.screens.first(where: { $0.displayID == id }) else {
             macCurtain?.orderOut(nil)
             macCurtain = nil
@@ -326,11 +330,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSScreen.screens.first { RayDeskCore.glassesDisplayFamily(forDisplayName: $0.localizedName) != nil }
     }
 
-    /// Семейство очков, которые сейчас работают: USB, HID и имя дисплея как запасной признак.
+    /// Семейство выбранного дисплея или подключённого устройства при отсутствии дисплея.
     private var connectedGlassesFamily: GlassesDisplayFamily? {
-        RayDeskCore.activeGlassesFamily(vitureConnected: !VitureUSB.connectedDevices().isEmpty,
+        displayFamily ?? RayDeskCore.activeGlassesFamily(vitureConnected: !VitureUSB.connectedDevices().isEmpty,
                                         rayNeoConnected: imu?.isConnected == true,
                                         displayName: glassesScreen()?.localizedName)
+    }
+
+    private var displayFamily: GlassesDisplayFamily? {
+        glassesScreen().flatMap { RayDeskCore.glassesDisplayFamily(forDisplayName: $0.localizedName) }
     }
 
     private func useLightGlassesMode() {
@@ -362,7 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func arrangeDisplays() {
-        guard let glassesID = glassesScreen()?.displayID else { return }
+        guard slots.count == scene.screens.count, let glassesID = glassesScreen()?.displayID else { return }
         let mainBounds = macBounds
         let glassesBounds = CGDisplayBounds(glassesID)
         let sizes = slots.map(\.displayBounds.size)
@@ -372,7 +380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let mac = builtInDisplayID() { origins.append((display: mac, origin: mainBounds.origin)) }
         // macOS считает главным дисплей, который занимает точку (0,0). Поэтому сдвигаем всю
         // раскладку так, чтобы в начале координат стоял выбранный экран, а без выбора — MacBook.
-        let anchor = primaryVirtualIndex.flatMap { slots.indices.contains($0) ? result.screens[$0] : nil } ?? mainBounds.origin
+        let anchor = (readiness.isReady ? primaryVirtualIndex : nil).flatMap { slots.indices.contains($0) ? result.screens[$0] : nil } ?? mainBounds.origin
         for index in origins.indices {
             origins[index].origin.x -= anchor.x
             origins[index].origin.y -= anchor.y
@@ -395,6 +403,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// ⌃⌥⇧P: делает главным экран под взглядом — меню, Dock и новые окна уезжают в очки.
     /// Повторное нажатие возвращает главным MacBook.
     @objc private func togglePrimaryScreen() {
+        guard canEditPanels else { return }
         if let current = primaryVirtualIndex, slots.indices.contains(current) {
             primaryVirtualIndex = nil
         } else {
@@ -410,20 +419,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func startCaptures() {
         if !CGPreflightScreenCaptureAccess() {
             log("screen capture: not granted, requesting")
-            CGRequestScreenCaptureAccess()
-            fail(t(.alertScreenRecording))
-            return
+            capturePermissionPending = !CGRequestScreenCaptureAccess()
+            if capturePermissionPending {
+                fail(t(.alertScreenRecording))
+                return
+            }
         }
         for slot in slots { startCapture(slot) }
     }
 
     private func startCapture(_ slot: ScreenSlot) {
         Task { @MainActor in
+            guard !terminating, slots.contains(where: { $0 === slot }) else { return }
             do {
                 try await slot.start()
+                guard slots.contains(where: { $0 === slot }) else { return }
                 log("capture started: screen \(slot.index + 1)")
             } catch {
-                fail(String(format: t(.alertCaptureFailed), slot.index + 1, "\(error)"))
+                guard slots.contains(where: { $0 === slot }) else { return }
+                log(String(format: t(.alertCaptureFailed), slot.index + 1, "\(error)"))
             }
         }
     }
@@ -445,7 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Пробует поднять трекер VITURE в фоне: SDK грузит VIO и может занять сотни миллисекунд.
     private func startVitureTracking() {
-        guard !vitureStarting, !vitureStopping, !terminating, viture == nil else { return }
+        guard displayFamily == .viture, !vitureStarting, !vitureStopping, !terminating, viture == nil else { return }
         guard VitureUSB.connectedDevices().contains(where: { $0.productID == 0x1104 }) else { return }
         vitureStarting = true
         let generation = vitureGeneration
@@ -457,7 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return
                 }
                 self.vitureStarting = false
-                guard generation == self.vitureGeneration, !self.terminating else {
+                guard generation == self.vitureGeneration, !self.terminating, self.displayFamily == .viture else {
                     if case .success(let tracker?) = result { self.stopVitureTracking(tracker) }
                     return
                 }
@@ -501,7 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func watchVitureTracking() {
         if let viture {
-            if !viture.isConnected || viture.shouldRestart {
+            if displayFamily != .viture || !viture.isConnected || viture.shouldRestart {
                 log("VITURE: нет свежей позы или USB-подключения, перезапускаю трекер")
                 stopVitureTracking(viture)
             }
@@ -595,6 +609,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         terminating = true
+        statusTimer?.invalidate()
+        screenChangeWork?.cancel()
         cameraUsage.stopAll()
         vitureGeneration += 1
         if let viture {
@@ -628,6 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         imu?.stop()
         accessibilityTimer?.invalidate()
         mouseTap?.stop()
+        sessionLog?.flush()
     }
 
     private func openGlassesWindow() throws {
@@ -663,6 +680,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         renderer.breathingEnabled = UserDefaults.standard.bool(forKey: "meditationBreathing")
         renderer.onFrame = { [weak self] head in
             guard let self else { return }
+            guard self.readiness.isReady else { return }
             updatePointerTargets(head: head)
             self.alignSceneOnStart(head: head)
             self.updateLensTint(head: head)
@@ -682,6 +700,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             installViturePose()
         }
         try renderer.startIndependentReprojection(view: view, framesPerSecond: screen.maximumFramesPerSecond)
+        presentationRate = screen.maximumFramesPerSecond
         log("independent reprojection: started at \(screen.maximumFramesPerSecond) Hz")
         restartFrameLink()
         scheduleReprojectionDelayCheck()
@@ -743,6 +762,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// После пробуждения дисплей очков может вернуться позже остальных: ждём его и пересобираем окно.
     private func handleWake() {
+        transition(to: .waiting)
+        if renderer != nil, !capturePermissionPending, CGPreflightScreenCaptureAccess() {
+            for slot in slots { startCapture(slot) }
+        }
         log("wake: screens \(screensDescription())")
         vitureGeneration += 1
         if let viture { stopVitureTracking(viture) }
@@ -774,12 +797,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func screenParametersSettled() {
         let started = CACurrentMediaTime()
         useLightGlassesMode()
-        if let family = connectedGlassesFamily {
+        if let family = displayFamily {
+            if let calibrationFamily, calibrationFamily != family { transition(to: .waiting) }
             for slot in slots { slot.virtualScreen.updateRefreshRate(family: family) }
             if let renderer, calibrationFamily != family { restoreViewCalibration(renderer, family: family) }
         }
         fitWindowToGlasses()
-        restartFrameLink()
+        if glassesScreen() == nil {
+            transition(to: .waiting)
+            frameLink?.invalidate()
+            frameLink = nil
+            renderer?.stopIndependentReprojection()
+        } else {
+            resumePresentation()
+            restartFrameLink()
+        }
         syncCameraCentering()
         let elapsed = (CACurrentMediaTime() - started) * 1000
         if elapsed > 20 {
@@ -801,6 +833,127 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !window.isVisible { window.orderFrontRegardless() }
     }
 
+    private func resumePresentation() {
+        guard let renderer, let view = glassesView, let screen = glassesScreen(),
+              renderer.independentReprojection == nil || presentationRate != screen.maximumFramesPerSecond
+                || frameLinkDisplay != screen.displayID else { return }
+        transition(to: .presenting)
+        do {
+            try renderer.startIndependentReprojection(view: view, framesPerSecond: screen.maximumFramesPerSecond)
+            presentationRate = screen.maximumFramesPerSecond
+        } catch {
+            log("presentation restart failed: \(error)")
+        }
+    }
+
+    private func refreshSession() {
+        guard !terminating else { return }
+        let visible = glassesScreen() != nil
+        if !visible { transition(to: .waiting) }
+        switch panelRecovery.update(visible: visible, rayNeo: imu?.hasFreshSamples == true,
+                                    count: slots.count, at: CACurrentMediaTime()) {
+        case .yieldLast: releasePanelIfRayNeoDisappeared()
+        case .suspend: suspendPanels()
+        case .restore: restorePanels()
+        case .keep: break
+        }
+        guard let screen = glassesScreen(), window?.isVisible == true,
+              window?.screen?.displayID == screen.displayID else {
+            transition(to: .waiting)
+            return
+        }
+        if capturePermissionPending, CGPreflightScreenCaptureAccess() {
+            capturePermissionPending = false
+            startCaptures()
+        }
+        resumePresentation()
+        let state = renderer?.independentReprojection?.snapshot
+        let now = CACurrentMediaTime()
+        let age = max(now - (state?.lastPresentedTime ?? 0), now - lastRenderedFrame, state?.frameAge ?? .infinity)
+        transition(to: SessionReadiness(display: displayFamily, rayNeo: imu?.hasFreshSamples == true,
+                                       viture: viture?.hasUsablePose == true, external: state?.external == true,
+                                       presentationAge: age, expected: scene.screens.count,
+                                       live: slots.filter(\.hasLiveCapture).count))
+    }
+
+    private func suspendPanels() {
+        frameLink?.invalidate()
+        frameLink = nil
+        renderer?.stopIndependentReprojection()
+        renderer?.slots = []
+        for slot in slots { slot.stop() }
+        slots.removeAll()
+        log("session: suspended virtual displays")
+    }
+
+    private func restorePanels() {
+        while !deferredPanels.isEmpty, scene.addScreen(head: head) {
+            scene.setPose(scene.screens.count - 1, deferredPanels.removeFirst())
+        }
+        let family = displayFamily
+        slots = scene.screens.indices.map { ScreenSlot(index: $0, family: family) }
+        renderer?.slots = slots
+        arrangeDisplays()
+        if renderer != nil {
+            if !capturePermissionPending { startCaptures() }
+            screenParametersSettled()
+        }
+        log("session: restored virtual displays")
+    }
+
+    private func transition(to next: SessionReadiness) {
+        guard readiness != next else { return }
+        let previous = readiness
+        readiness = next
+        log("session \(previous) -> \(next)")
+        mouseTap?.active = next.isReady
+        lastCursorHit = nil
+        lastGazeHit = nil
+        warpPolicy = CursorWarpPolicy()
+        if next.isReady {
+            if previous.isReady { didAlignSceneOnStart = false }
+            arrangeDisplays()
+            applyMacScreenOff()
+        } else if previous.isReady {
+            setFocusSelection(false)
+            applyMacScreenOff()
+            restoreMacControl()
+        }
+        if next == .waiting { didAlignSceneOnStart = false }
+    }
+
+    private func restoreMacControl() {
+        guard let mac = builtInDisplayID(), CGDisplayIsActive(mac) != 0 else { return }
+        let main = CGMainDisplayID()
+        if slots.contains(where: { $0.displayID == main }) {
+            let origin = CGDisplayBounds(mac).origin
+            let displays = NSScreen.screens.compactMap(\.displayID)
+            var config: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&config) == .success {
+                for id in displays {
+                    let point = CGDisplayBounds(id).origin
+                    guard CGConfigureDisplayOrigin(config, id, Int32(point.x - origin.x), Int32(point.y - origin.y)) == .success else {
+                        CGCancelDisplayConfiguration(config)
+                        log("failed to restore Mac display origin")
+                        returnCursorToMac(mac)
+                        return
+                    }
+                }
+                let result = CGCompleteDisplayConfiguration(config, .forAppOnly)
+                log("restore Mac primary: \(result.rawValue)")
+            }
+        }
+        returnCursorToMac(mac)
+    }
+
+    private func returnCursorToMac(_ mac: CGDirectDisplayID) {
+        let bounds = CGDisplayBounds(mac)
+        guard let cursor = CGEvent(source: nil)?.location, !bounds.contains(cursor) else { return }
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        CGWarpMouseCursorPosition(center)
+        mouseTap?.noteCursorMoved(to: center)
+    }
+
     private func watchRendering() {
         fitWindowToGlasses()
         guard window?.isVisible == true else { return }
@@ -812,6 +965,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if !renderStalled { log(String(format: "render stalled for %.1f s, restarting the display link", silent)) }
         renderStalled = true
+        frameLink?.invalidate()
+        frameLink = nil
         restartFrameLink()
     }
 
@@ -826,7 +981,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func saveScene() {
         setFocusSelection(false)
-        UserDefaults.standard.set(scene.encoded(), forKey: sceneDefaultsKey)
+        let saved = deferredPanels.isEmpty ? scene : SpatialScene(screens: scene.screens + deferredPanels)
+        UserDefaults.standard.set(saved.encoded(), forKey: sceneDefaultsKey)
     }
 
     private func updatePointerTargets(head: simd_quatd) {
@@ -856,7 +1012,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSSound(named: "Tink")?.play()
             return
         }
-        guard renderer != nil, mouseTap != nil, mouseTap?.isDraggingScreen != true,
+        guard canEditPanels, renderer != nil, mouseTap != nil, mouseTap?.isDraggingScreen != true,
               renderer?.meditation.isActive != true else { NSSound.beep(); return }
         if let grabbed = scene.grabbed {
             scene.toggleGrab(grabbed, head: head)
@@ -867,7 +1023,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func swapScreensByGaze() {
-        guard renderer != nil, mouseTap?.isDraggingScreen != true, !isSelectingFocus,
+        guard canEditPanels, renderer != nil, mouseTap?.isDraggingScreen != true, !isSelectingFocus,
               scene.focus == nil, renderer?.meditation.isActive != true else { NSSound.beep(); return }
         guard let target = RayDeskCore.gazeHit(head: head, screens: scene.screens, origin: headOrigin)?.screen else { return }
         if let grabbed = scene.grabbed {
@@ -1028,48 +1184,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func addScreen() {
-        guard scene.addScreen(head: head) else {
+        guard canEditPanels, scene.addScreen(head: head) else {
             log("add screen: already at maximum")
             return
         }
+        if !deferredPanels.isEmpty { scene.setPose(slots.count, deferredPanels.removeFirst()) }
         let slot = ScreenSlot(index: slots.count, family: connectedGlassesFamily)
         slots.append(slot)
         startCapture(slot)
         renderer?.slots = slots
         saveScene()
         arrangeDisplays()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak slot] in
-            guard let self, let slot, slots.last === slot else { return }
-            if releasePanelIfRayNeoDisappeared() {
-                log("RayNeo: reverted virtual display that displaced the glasses")
-            }
-        }
     }
 
-    private func releasePanelIfRayNeoDisappeared() -> Bool {
-        guard slots.count >= 3, imu?.isConnected == true, glassesScreen() == nil,
-              slots.allSatisfy({ CGDisplayIsActive($0.displayID) != 0 }) else { return false }
-        removeScreen()
-        let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
-        configuration.activates = false
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: configuration) { _, error in
-            DispatchQueue.main.async {
-                if let error {
-                    self.fail(error.localizedDescription)
-                } else {
-                    NSApp.terminate(nil)
-                }
-            }
-        }
-        return true
+    private func releasePanelIfRayNeoDisappeared() {
+        guard slots.count >= 3, imu?.hasFreshSamples == true, glassesScreen() == nil,
+              slots.allSatisfy({ CGDisplayIsActive($0.displayID) != 0 }),
+              let pose = scene.screens.last else { return }
+        transition(to: .waiting)
+        deferredPanels.insert(pose, at: 0)
+        detachLastPanel()
+        log("RayNeo: temporarily released panel to restore the glasses display")
     }
 
     @objc private func removeScreen() {
-        guard scene.removeLastScreen() else {
-            log("remove screen: already at minimum")
-            return
+        guard canEditPanels, scene.screens.count > 1, mouseTap?.isDraggingScreen != true else { return }
+        if primaryVirtualIndex == slots.count - 1 {
+            primaryVirtualIndex = nil
+            UserDefaults.standard.set(-1, forKey: "primaryVirtualIndex")
+            primaryItem?.state = .off
         }
+        detachLastPanel()
+    }
+
+    private func detachLastPanel() {
+        guard !slots.isEmpty, scene.removeLastScreen() else { return }
+        lastCursorHit = nil
+        lastGazeHit = nil
+        warpPolicy = CursorWarpPolicy()
         let slot = slots.removeLast()
         slot.stop()
         renderer?.slots = slots
@@ -1318,7 +1470,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 
     @objc private func warpCursorToGaze() {
-        guard let hit = lastCursorHit else { return }
+        guard canEditPanels, let hit = lastCursorHit else { return }
         let point = globalPoint(uv: hit.uv, in: bounds(of: hit.target))
         CGWarpMouseCursorPosition(point)
         CGAssociateMouseAndMouseCursorPosition(1)
@@ -1947,7 +2099,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func moveWindowToGaze() {
-        guard let target = lastCursorHit?.target else {
+        guard canEditPanels, let target = lastCursorHit?.target else {
             signal(t(.signalWindowTarget), symbol: "rectangle.on.rectangle", seconds: 6)
             return
         }
@@ -2280,6 +2432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleWindow() {
         guard window != nil else { return }
         showsGlassesWindow.toggle()
+        if !showsGlassesWindow { transition(to: .waiting) }
         fitWindowToGlasses()
         syncCameraCentering()
     }
@@ -2374,6 +2527,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(menuItem(t(.menuQuit), #selector(quit)))
         applyMenuFamily()
         return menu
+    }
+
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(addScreen): return canEditPanels && slots.count < scene.maxScreens
+        case #selector(removeScreen): return canEditPanels && slots.count > 1 && mouseTap?.isDraggingScreen != true
+        case #selector(toggleMacScreenOff): return readiness.isReady || macScreenOff
+        case #selector(togglePrimaryScreen), #selector(warpCursorToGaze), #selector(moveWindowToGaze),
+             #selector(toggleFocusZoom), #selector(swapScreensByGaze): return canEditPanels
+        default: return true
+        }
     }
 
     private func screensMenu() -> NSMenuItem {
@@ -2696,6 +2860,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watchRendering()
         logCameraHead()
         logViturePose()
+        refreshSession()
         if let renderer { showVerticalFOV(renderer.verticalFOV) }
         if let offset = renderer?.presentation.offset {
             let source = renderer?.usedExternalOrientation == true ? "VITURE" : "внутренний трекер"
@@ -2713,6 +2878,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             refreshVitureStatus()
         } else {
             refreshRayNeoStatus()
+        }
+        switch readiness {
+        case .waiting: statusLine.title = t(.sessionWaiting)
+        case .tracking: statusLine.title = t(.sessionTracking)
+        case .capturing: statusLine.title = t(.sessionCapturing)
+        case .presenting: statusLine.title = t(.sessionPresenting)
+        case .ready: break
         }
     }
 
@@ -2802,6 +2974,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             fail(t(.alertMouseTapFailed))
             return
         }
+        tap.active = readiness.isReady
         mouseTap = tap
         mouseTapState = .running
         refreshMouseTapLine()
@@ -2934,30 +3107,6 @@ extension AppDelegate: MouseTapDelegate {
 extension NSScreen {
     var displayID: CGDirectDisplayID? {
         deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID
-    }
-}
-
-private let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/RayDesk.log")
-
-/// Время в логе: один форматтер на процесс.
-///
-/// `Date.formatted` тянет локаль лениво и может прокрутить главный цикл — вызов из кадра
-/// отрисовки заходит в отрисовку повторно, и кадр растягивается.
-private let logFormatter: DateFormatter = {
-    let formatter = DateFormatter()
-    formatter.dateFormat = "H:mm:ss"
-    return formatter
-}()
-
-func log(_ message: String) {
-    let line = "\(logFormatter.string(from: Date())) \(message)\n"
-    guard let data = line.data(using: .utf8) else { return }
-    if let handle = try? FileHandle(forWritingTo: logURL) {
-        handle.seekToEndOfFile()
-        handle.write(data)
-        try? handle.close()
-    } else {
-        try? data.write(to: logURL)
     }
 }
 

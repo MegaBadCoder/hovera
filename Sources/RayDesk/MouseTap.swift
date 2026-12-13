@@ -71,6 +71,21 @@ final class MouseTap {
         CGEvent.tapEnable(tap: tap, enable: true)
     }
 
+    var active = false {
+        didSet {
+            guard !active else { return }
+            lastLocation = nil
+            consumingFocusClick = false
+            if draggingScreen != nil {
+                CGAssociateMouseAndMouseCursorPosition(1)
+                draggingScreen = nil
+                freePose = nil
+                shownPose = nil
+                delegate?.dragEnded()
+            }
+        }
+    }
+
     func stop() {
         if let eventTap {
             CGEvent.tapEnable(tap: eventTap, enable: false)
@@ -91,7 +106,7 @@ final class MouseTap {
             if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
             return Unmanaged.passUnretained(event)
         }
-        guard let delegate else { return Unmanaged.passUnretained(event) }
+        guard active, let delegate else { return Unmanaged.passUnretained(event) }
 
         let flags = event.flags
         let hotkey = flags.contains(.maskControl) && flags.contains(.maskAlternate)
