@@ -1,42 +1,147 @@
 #!/bin/zsh
-# Собирает RayDesk.app в /Applications и подписывает его.
-# VITURE_SDK_DIR — каталог библиотек SDK; по умолчанию Vendor/viture/aarch64
-# текущей или основной рабочей копии Git.
-# APP_BUNDLE — путь установки, по умолчанию /Applications/RayDesk.app.
-# SIGN_IDENTITY — идентичность codesign; по умолчанию первая «Apple Development»,
-# чтобы разрешение на запись экрана не сбрасывалось после каждой пересборки.
+# Собирает RayDesk.app и устанавливает её в APP_BUNDLE.
+# Упаковка, подпись и проверка подписи идут во временном каталоге рядом с целью.
+# Существующее приложение заменяется атомарным обменом renamex_np(RENAME_SWAP),
+# прежняя сборка получает рядом имя <APP_BUNDLE>.previous.<время> и сохраняется.
+# Переменные окружения:
+#   APP_BUNDLE — путь установки, по умолчанию /Applications/RayDesk.app.
+#   APP_BUNDLE_ROOT — если задан, установка разрешена только внутри него.
+#   SIGN_IDENTITY — идентичность codesign; по умолчанию первая «Apple Development»,
+#     чтобы разрешение на запись экрана не сбрасывалось после каждой пересборки.
+#   SCRATCH_PATH — каталог артефактов swift build, по умолчанию .build.
+#   VITURE_SDK_DIR — каталог библиотек SDK; по умолчанию Vendor/viture/aarch64
+#     текущей или основной рабочей копии Git.
+#   BUILD_CMD — команда сборки вместо swift build; получает RAYDESK_SCRATCH.
+#   COREML_COMPILER — компилятор Core ML, по умолчанию «xcrun coremlcompiler».
 set -euo pipefail
 cd "$(dirname "$0")"
+ROOT=$PWD
+BUNDLE_ID=local.raydesk
+
+fail() { print -u2 "Ошибка: $*"; exit 1 }
+
+APP=${APP_BUNDLE:-/Applications/RayDesk.app}
+SCRATCH=${SCRATCH_PATH:-.build}
+COREML_COMPILER=${COREML_COMPILER:-xcrun coremlcompiler}
+BUILD_CMD=${BUILD_CMD:-}
+
+remove_temp_tree() {
+  local target=$1 parent=$2 pattern=$3
+  [[ -e "$target" ]] || return 0
+  [[ -d "$target" && ! -L "$target" ]] || return 1
+  [[ "${target:h}" == "$parent" ]] || return 1
+  [[ "${target:t}" == ${~pattern} ]] || return 1
+  command rm -r -- "$target"
+}
+
+swap_paths() {
+  python3 - "$1" "$2" <<'SWAP'
+import ctypes, os, sys
+libc = ctypes.CDLL(None, use_errno=True)
+renamex_np = libc.renamex_np
+renamex_np.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+renamex_np.restype = ctypes.c_int
+if renamex_np(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), 0x00000002) != 0:
+    errno = ctypes.get_errno()
+    raise OSError(errno, os.strerror(errno))
+SWAP
+}
+
+previous_path() {
+  local base="$APP_DIR/${APP:t}.previous.$(date -u +%Y%m%dT%H%M%SZ)"
+  local candidate=$base counter=1
+  while [[ -e "$candidate" ]]; do
+    candidate="$base-$counter"
+    counter=$(( counter + 1 ))
+  done
+  print -r -- "$candidate"
+}
+
+verify_app() {
+  local target=$1
+  codesign --verify --strict "$target" || return 1
+  local library
+  for library in "$target"/Contents/Frameworks/*.dylib(N); do
+    codesign --verify --strict "$library" || return 1
+  done
+}
+
+[[ "$APP" == /* ]] || fail "APP_BUNDLE должен быть абсолютным путём: $APP"
+[[ "$APP" == *.app ]] || fail "APP_BUNDLE должен оканчиваться на .app: $APP"
+[[ "$APP" != *"/../"* && "$APP" != */.. ]] || fail "APP_BUNDLE не должен содержать ..: $APP"
+case "$APP" in
+  /|/Applications|/Applications/) fail "APP_BUNDLE указывает на системный каталог: $APP" ;;
+  /System/*|/usr/*|/bin/*|/sbin/*|/etc/*) fail "APP_BUNDLE в защищённом каталоге: $APP" ;;
+esac
+[[ ! -L "$APP" ]] || fail "APP_BUNDLE — символическая ссылка: $APP"
+[[ ! -e "$APP" || -d "$APP" ]] || fail "APP_BUNDLE существует и не является каталогом: $APP"
+
+APP_DIR=${APP:h}
+
+if [[ -n "${APP_BUNDLE_ROOT:-}" ]]; then
+  ALLOWED_ROOT=${APP_BUNDLE_ROOT:A}
+  RESOLVED_APP=${APP:A}
+  [[ "$RESOLVED_APP" == "$ALLOWED_ROOT"/* ]] || fail "APP_BUNDLE вне разрешённого корня $ALLOWED_ROOT: $APP"
+fi
+
+mkdir -p "$APP_DIR"
+[[ -w "$APP_DIR" ]] || fail "каталог установки недоступен для записи: $APP_DIR"
+
+if [[ -e "$APP" ]]; then
+  EXISTING_BUNDLE_ID=$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist" 2>/dev/null || true)
+  [[ "$EXISTING_BUNDLE_ID" == "$BUNDLE_ID" ]] || fail "существующее приложение не принадлежит RayDesk ($EXISTING_BUNDLE_ID): $APP"
+fi
 
 SDK_DIR=${VITURE_SDK_DIR:-Vendor/viture/aarch64}
 if [[ -z "${VITURE_SDK_DIR:-}" && ! -d "$SDK_DIR" ]]; then
   COMMON_GIT_DIR=$(git rev-parse --path-format=absolute --git-common-dir)
   SDK_DIR="$(dirname "$COMMON_GIT_DIR")/Vendor/viture/aarch64"
 fi
+WITH_VITURE=0
 if [[ -n "${VITURE_SDK_DIR:-}" || -d "$SDK_DIR" ]]; then
   for SDK_LIBRARY in libglasses.dylib libcarina_vio.dylib; do
-    if [[ ! -f "$SDK_DIR/$SDK_LIBRARY" ]]; then
-      print -u2 "Ошибка: не найден VITURE SDK: $SDK_DIR/$SDK_LIBRARY"
-      exit 1
-    fi
+    [[ -f "$SDK_DIR/$SDK_LIBRARY" ]] || fail "не найден VITURE SDK: $SDK_DIR/$SDK_LIBRARY"
   done
+  WITH_VITURE=1
 else
   print -u2 "VITURE SDK не найден: приложение будет собрано только для RayNeo. Задайте VITURE_SDK_DIR для поддержки VITURE."
 fi
 
-swift build -c release
-APP=${APP_BUNDLE:-/Applications/RayDesk.app}
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
-cp .build/release/RayDesk "$APP/Contents/MacOS/RayDesk"
-mkdir -p "$APP/Contents/Resources"
-xcrun coremlcompiler compile Sources/RayDesk/Models/FaceLandmarks.mlpackage "$APP/Contents/Resources" >/dev/null
-cat > "$APP/Contents/Info.plist" <<PLIST
+IDENTITY=${SIGN_IDENTITY:-$(security find-identity -p codesigning -v | awk -F'"' '/Apple Development/ {print $2; exit}')}
+IDENTITY=${IDENTITY:--}
+
+STAGE_ROOT=
+
+cleanup() {
+  if [[ -n "$STAGE_ROOT" ]]; then
+    remove_temp_tree "$STAGE_ROOT" "$APP_DIR" '.raydesk-install.*' || true
+  fi
+}
+trap cleanup EXIT INT TERM
+
+mkdir -p "$SCRATCH"
+if [[ -n "$BUILD_CMD" ]]; then
+  export RAYDESK_SCRATCH="$SCRATCH"
+  ${=BUILD_CMD}
+else
+  swift build -c release --scratch-path "$SCRATCH"
+fi
+BINARY="$SCRATCH/release/RayDesk"
+[[ -f "$BINARY" ]] || fail "сборка не создала $BINARY"
+
+STAGE_ROOT=$(mktemp -d "$APP_DIR/.raydesk-install.XXXXXX") || fail "не удалось создать временный каталог в $APP_DIR"
+STAGED_APP="$STAGE_ROOT/${APP:t}"
+mkdir -p "$STAGED_APP/Contents/MacOS" "$STAGED_APP/Contents/Resources"
+install -m 0755 "$BINARY" "$STAGED_APP/Contents/MacOS/RayDesk"
+
+${=COREML_COMPILER} compile "$ROOT/Sources/RayDesk/Models/FaceLandmarks.mlpackage" "$STAGED_APP/Contents/Resources" >/dev/null
+
+cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>local.raydesk</string>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>RayDesk</string>
   <key>CFBundleExecutable</key><string>RayDesk</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -52,18 +157,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 # Тексты разрешений система берёт из своей локализации, а не из выбранного в приложении языка.
-mkdir -p "$APP/Contents/Resources/en.lproj" "$APP/Contents/Resources/ru.lproj"
-cat > "$APP/Contents/Resources/en.lproj/InfoPlist.strings" <<STRINGS
+mkdir -p "$STAGED_APP/Contents/Resources/en.lproj" "$STAGED_APP/Contents/Resources/ru.lproj"
+cat > "$STAGED_APP/Contents/Resources/en.lproj/InfoPlist.strings" <<STRINGS
 "NSScreenCaptureUsageDescription" = "RayDesk shows a virtual monitor in the glasses.";
 "NSCameraUsageDescription" = "RayDesk tells from the camera where your head is, so the screens stay in place. Frames are not saved.";
 STRINGS
-cat > "$APP/Contents/Resources/ru.lproj/InfoPlist.strings" <<STRINGS
+cat > "$STAGED_APP/Contents/Resources/ru.lproj/InfoPlist.strings" <<STRINGS
 "NSScreenCaptureUsageDescription" = "RayDesk показывает виртуальный монитор в очках.";
 "NSCameraUsageDescription" = "RayDesk оценивает по камере, где голова, чтобы экраны держались на месте. Кадры не сохраняются.";
 STRINGS
 
 # Отпечаток исходников включает незакоммиченные изменения, а не только commit.
-APP_BUNDLE="$APP" python3 - <<'BUILDINFO'
+APP_BUNDLE="$STAGED_APP" python3 - <<'BUILDINFO'
 import datetime, hashlib, os, pathlib, plistlib, subprocess
 root = pathlib.Path.cwd()
 h = hashlib.sha256()
@@ -80,15 +185,27 @@ with path.open('wb') as file:
     plistlib.dump(info, file)
 BUILDINFO
 
-IDENTITY=${SIGN_IDENTITY:-$(security find-identity -p codesigning -v | awk -F'"' '/Apple Development/ {print $2; exit}')}
-
 # Официальный SDK VITURE кладём рядом с исполняемым файлом: libglasses ищет
 # libcarina_vio через @loader_path и грузится из Frameworks, если он там есть.
-if [[ -f "$SDK_DIR/libglasses.dylib" ]]; then
-  mkdir -p "$APP/Contents/Frameworks"
-  cp "$SDK_DIR/libglasses.dylib" "$SDK_DIR/libcarina_vio.dylib" "$APP/Contents/Frameworks/"
-  codesign --force --sign "${IDENTITY:--}" "$APP/Contents/Frameworks/libcarina_vio.dylib" "$APP/Contents/Frameworks/libglasses.dylib"
+if [[ $WITH_VITURE == 1 ]]; then
+  mkdir -p "$STAGED_APP/Contents/Frameworks"
+  cp "$SDK_DIR/libglasses.dylib" "$SDK_DIR/libcarina_vio.dylib" "$STAGED_APP/Contents/Frameworks/"
+  codesign --force --sign "$IDENTITY" "$STAGED_APP/Contents/Frameworks/libcarina_vio.dylib" "$STAGED_APP/Contents/Frameworks/libglasses.dylib"
 fi
 
-codesign --force --sign "${IDENTITY:--}" "$APP"
-echo "Готово: $APP"
+codesign --force --sign "$IDENTITY" "$STAGED_APP"
+verify_app "$STAGED_APP" || fail "подпись собранного приложения не проверяется: $STAGED_APP"
+
+if [[ -e "$APP" ]]; then
+  swap_paths "$STAGED_APP" "$APP" || fail "не удалось атомарно заменить $APP"
+  PREVIOUS=$(previous_path)
+  if ! mv "$STAGED_APP" "$PREVIOUS"; then
+    STAGE_ROOT=
+    fail "приложение установлено, но прежнюю сборку не удалось перенести: $STAGED_APP"
+  fi
+  print "Готово: $APP"
+  print "Прежняя сборка: $PREVIOUS"
+else
+  mv "$STAGED_APP" "$APP" || fail "не удалось установить приложение: $APP"
+  print "Готово: $APP"
+fi
