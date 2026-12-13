@@ -5,7 +5,8 @@ import simd
 ///
 /// Устойчивая поза задаёт ориентацию напрямую. При потере устойчивости гироскоп
 /// продолжает поворот не дольше `maximumGyroDuration`, затем ориентация сохраняется
-/// до следующей устойчивой позы. До первой устойчивой позы интеграция отключена.
+/// до следующей устойчивой позы. До первой устойчивой позы используется последняя
+/// доступная ориентация SDK без интеграции гироскопа.
 public struct VitureOrientationFusion: Sendable {
     /// Максимальная длительность поворота по гироскопу без устойчивой позы, секунды.
     public static let maximumGyroDuration = 0.25
@@ -66,9 +67,11 @@ public struct VitureOrientationFusion: Sendable {
             return pose
         }
 
-        if orientation == nil { orientation = pose }
+        guard let lastStableTime else {
+            if let pose { orientation = pose }
+            return orientation
+        }
         guard var current = orientation else { return nil }
-        guard let lastStableTime else { return current }
 
         let integrationEnd = min(time, lastStableTime + Self.maximumGyroDuration)
         let integrationTime = max(0, integrationEnd - (time - dt))

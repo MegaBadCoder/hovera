@@ -405,6 +405,44 @@ extension VitureIntegrationTests {
             #expect(sdk.trace == (stage == 2 ? 12456 : 123456))
         }
 
+        @Test func startupTurnsReachRendererBeforeStablePositionWithFusion() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            tracker.usesFusion = true
+            tracker.usesExtrapolation = true
+            let mode = sdk.symbol("test_pose_mode", as: (@convention(c) (Int32) -> Void).self)
+            let rotation = sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)
+            let emit = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            mode(2)
+            sdk.symbol("test_pose_position", as: (@convention(c) (Float, Float, Float) -> Void).self)(2, 3, 4)
+            for degrees in [0.0, 3.5, 48.0, 40.4, 0.3] {
+                let yaw = degrees * .pi / 180
+                rotation(Float(cos(yaw / 2)), Float(sin(yaw / 2)))
+                clock.time += 1.0 / 120
+                emit(1, clock.time)
+                tracker.poll()
+                let sample = try #require(tracker.poseSample(predictTime: 0.03))
+                #expect(abs(sample.pose.orientation.yawPitch.yaw - yaw) < 1e-6)
+                #expect(sample.pose.position == .zero)
+                #expect(!sample.pose.isStable)
+                #expect(!tracker.hasUsablePose)
+                #expect(sample.predictionHorizon == 0)
+            }
+            mode(1)
+            clock.time += 1.0 / 120
+            tracker.poll()
+            #expect(abs(try #require(tracker.pose()).orientation.yawPitch.yaw - 0.3 * .pi / 180) < 1e-6)
+            mode(0)
+            rotation(1, 0)
+            clock.time += 1.0 / 120
+            emit(0, clock.time)
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            #expect(abs(try #require(tracker.pose()).orientation.yawPitch.yaw) < 1e-6)
+        }
+
         @Test func callbackDetectsFrozenPoseAndRecoversWithStableTracking() throws {
             let sdk = try TestVitureSDK()
             let clock = TrackerClock()
