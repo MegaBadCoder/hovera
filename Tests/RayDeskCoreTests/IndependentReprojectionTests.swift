@@ -119,6 +119,34 @@ import RayDeskCore
     #expect(finished.wait(timeout: .now() + 2) == .success)
 }
 
+private final class AdaptiveTestMotion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var turnTime: Double?
+
+    func startTurn() {
+        lock.lock()
+        turnTime = CACurrentMediaTime()
+        lock.unlock()
+    }
+
+    func sample(at time: Double) -> ReprojectionPose {
+        expectedPose(at: time)
+    }
+
+    func expectedPose(at time: Double) -> ReprojectionPose {
+        lock.lock()
+        let turnTime = self.turnTime
+        lock.unlock()
+        let angle: Double
+        if let turnTime {
+            angle = 0.05 * .pi / 180 * sin(2 * .pi * 1.5 * turnTime) + 20 * .pi / 180 * (time - turnTime)
+        } else {
+            angle = 0.05 * .pi / 180 * sin(2 * .pi * 1.5 * time)
+        }
+        return ReprojectionPose(orientation: yawPitchQuat(yaw: angle, pitch: 0), horizon: 0, isStable: true)
+    }
+}
+
 @Test(.enabled(if: ProcessInfo.processInfo.environment["HOVERA_TEST_LIVE_DISPLAY"] == "1",
                "Требуется активный физический дисплей и кратковременно видимое тестовое окно"))
 @MainActor func independentDisplayLinkPresentsWhileMainThreadIsBlocked() throws {
@@ -155,12 +183,14 @@ import RayDeskCore
     ready.waitUntilCompleted()
     #expect(ready.status == .completed)
     let pool = ReprojectionFramePool(resources: [target])
-    let filter = OrientationFilter()
     let ticket = try #require(pool.reserve())
+    let motion = AdaptiveTestMotion()
+    let sample: @Sendable (Double) -> ReprojectionPose? = { time in motion.sample(at: time) }
     pool.complete(ticket, metadata: ReprojectionFrame(orientation: yawPitchQuat(yaw: 0, pitch: 0), position: .zero,
                   verticalFOV: 0.5, calibration: ViewCalibration(),
-                  source: .rayNeo(filter, bias: 0, limit: 0.045, fallback: 0),
-                  worldLocked: true, smoothing: true, epoch: 1, created: CACurrentMediaTime()))
+                  source: ReprojectionPoseSource(external: true, sample: sample),
+                  worldLocked: true, smoothing: true, adaptiveVSync: true, restSmoothing: true, restTolerance: 5, restStrength: .strong,
+                  indicatorYaw: 0, epoch: 1, created: CACurrentMediaTime()))
     let presenter = try AsyncReprojection(device: device, pixelFormat: view.colorPixelFormat)
     presenter.use(pool)
     presenter.start(layer: layer, framesPerSecond: screen.maximumFramesPerSecond)
@@ -180,6 +210,32 @@ import RayDeskCore
         #expect(after.presented - before.presented >= 3)
         #expect(after.reused - before.reused >= 3)
         #expect(after.failed == 0)
-        print("ATW live test: blocked main 200ms, presented=\(after.presented - before.presented), reused=\(after.reused - before.reused)")
+        let expected = motion.expectedPose(at: after.poseTargetTime).orientation
+        let displayed = try #require(after.orientation)
+        #expect(abs(simd_dot(expected.vector, displayed.vector)) > 1 - 1e-12)
+        #expect(after.restCorrection == 0)
+        #expect(!after.restStabilizing)
+        print("ATW live test: blocked main 200ms, presented=\(after.presented - before.presented), reused=\(after.reused - before.reused), vsync=\(after.displaySyncEnabled), updates=\(after.receivedUpdates - before.receivedUpdates), blocked=\(after.blockedUpdates - before.blockedUpdates), inFlight=\(after.outstandingGPUCommands), skips=\(after.pacing?.skipped ?? 0), visible=\(window.occlusionState.contains(.visible)), activeSpace=\(window.isOnActiveSpace)")
     }
+    let restDeadline = Date(timeIntervalSinceNow: 3)
+    while (presenter.snapshot.displaySyncEnabled || presenter.snapshot.restPhase != .resting) && Date() < restDeadline {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+    }
+    let settled = presenter.snapshot
+    #expect(settled.adaptiveVSync)
+    #expect(settled.restPhase == .resting)
+    #expect(!settled.displaySyncEnabled)
+    #expect(!layer.displaySyncEnabled)
+    #expect(settled.poseTargetTime > settled.sampleTime)
+    #expect(abs(settled.lastPresentedTime - settled.poseTargetTime) < 0.012)
+    motion.startTurn()
+    let turnDeadline = Date(timeIntervalSinceNow: 0.3)
+    while !presenter.snapshot.displaySyncEnabled && Date() < turnDeadline {
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.002))
+    }
+    #expect(presenter.snapshot.displaySyncEnabled)
+    #expect(layer.displaySyncEnabled)
+    #expect(presenter.snapshot.syncSwitches >= 2)
+    presenter.stop()
+    #expect(layer.displaySyncEnabled)
 }

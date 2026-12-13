@@ -7,7 +7,7 @@ final class TestVitureSDK {
     private let handle: UnsafeMutableRawPointer
     private let directory: URL
 
-    init() throws {
+    init(includesNativePose: Bool = true) throws {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/SDK/viture.c")
@@ -15,6 +15,7 @@ final class TestVitureSDK {
         let compiler = Process()
         compiler.executableURL = URL(fileURLWithPath: "/usr/bin/clang")
         compiler.arguments = ["-dynamiclib", source.path, "-o", path]
+        if !includesNativePose { compiler.arguments?.append("-DOMIT_NATIVE_POSE") }
         try compiler.run()
         compiler.waitUntilExit()
         #expect(compiler.terminationStatus == 0)

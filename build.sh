@@ -125,8 +125,13 @@ cat > "$STAGED_APP/Contents/Info.plist" <<PLIST
   <key>CFBundleExecutable</key><string>RayDesk</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
-  <key>CFBundleShortVersionString</key><string>0.3.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>0.4.3</string>
+  <key>CFBundleVersion</key><string>7</string>
+  <key>LSEnvironment</key>
+  <dict>
+    <key>HOVERA_VITURE_IMU_PREDICTION</key><string>1</string>
+    <key>HOVERA_RAYNEO_IMU_PREDICTION</key><string>1</string>
+  </dict>
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSScreenCaptureUsageDescription</key><string>RayDesk shows a virtual monitor in the glasses.</string>

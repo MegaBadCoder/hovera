@@ -10,8 +10,8 @@ import Testing
     #expect(settings.hiDPI == 0)
 }
 
-@Test func rayNeoVirtualMonitorsKeep60Hz() {
-    #expect(VirtualScreen.settings(width: 1920, height: 1080, family: .rayNeo).modes.first?.refreshRate == 60)
+@Test func rayNeoVirtualMonitorsAdvertise120Hz() {
+    #expect(VirtualScreen.settings(width: 1920, height: 1080, family: .rayNeo).modes.first?.refreshRate == 120)
 }
 
 @Test func unknownGlassesKeepSixtyHertz() {

@@ -417,12 +417,13 @@ final class GlassesIMU {
     }
 
     func handle(report: UnsafeBufferPointer<UInt8>) {
+        let now = uptime
         guard !isStopped, let sample = decoder.decode(report) else { return }
         recorder?.record(sample)
         sampleSink?(sample)
         guard !isStopped else { return }
-        filter.update(gyro: sample.gyro, accel: sample.accel, magnetometer: sample.magnetometer, temperature: sample.temperature, dt: sample.dt)
-        let now = uptime
+        filter.update(gyro: sample.gyro, accel: sample.accel, magnetometer: sample.magnetometer,
+                      temperature: sample.temperature, dt: sample.dt, sampleTime: now)
         recovery.sample(at: now)
         lock.withLock {
             guard !stopped else { return }

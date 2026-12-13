@@ -16,13 +16,10 @@ public enum GlassesDisplayFamily: String, Sendable {
         }
     }
 
-    /// Частота панели, к которой стремимся: у RayNeo Air 3s — 60 Гц, у VITURE Luma Ultra — 120 Гц.
-    ///
-    /// `chooseGlassesDisplayMode` берёт ближайший доступный режим, поэтому на панели,
-    /// которая умеет только 60 Гц, притворяться 120-й частотой нечем.
+    /// Предпочтительная частота панели, Гц; конкретный режим выбирается из доступных устройству.
     public var targetRefreshRate: Double {
         switch self {
-        case .rayNeo: 60
+        case .rayNeo: 120
         case .viture: 120
         }
     }

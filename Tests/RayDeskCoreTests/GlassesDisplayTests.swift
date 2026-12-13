@@ -60,7 +60,7 @@ import Testing
         DisplayModeOption(pointWidth: 1920, pointHeight: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: 120),
         DisplayModeOption(pointWidth: 1920, pointHeight: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: 60),
     ]
-    #expect(chooseGlassesDisplayMode(rayNeo, family: .rayNeo)?.refreshRate == 60)
+    #expect(chooseGlassesDisplayMode(rayNeo, family: .rayNeo)?.refreshRate == 120)
     let viture = [
         DisplayModeOption(pointWidth: 1920, pointHeight: 1200, pixelWidth: 1920, pixelHeight: 1200, refreshRate: 120),
         DisplayModeOption(pointWidth: 1920, pointHeight: 1200, pixelWidth: 1920, pixelHeight: 1200, refreshRate: 90),

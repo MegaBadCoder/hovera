@@ -96,6 +96,12 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var generation = 0
     private var lastArrival: TimeInterval?
 
+    init(initialFrame: CVPixelBuffer? = nil) {
+        latest = initialFrame
+        generation = initialFrame == nil ? 0 : 1
+        super.init()
+    }
+
     var hasLiveCapture: Bool {
         lock.withLock { recovery.isLive }
     }

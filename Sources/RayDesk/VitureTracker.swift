@@ -65,6 +65,16 @@ final class VitureTracker {
     private let startedAt: Double
     private let library: VitureLibrary
     private let device: VitureDevice
+    let poseMode: ViturePoseMode
+    private let nativeToHost: (Double) -> Double
+    private var pendingCallback: (native: Double, host: Double)?
+    private var callbackScheduled = false
+    private var callbackReady = false
+    private var lastCallbackTimestamp = -Double.infinity
+    private var callbackNotBefore = -Double.infinity
+    private var callbackCount = 0
+    private var processedCallbackCount = 0
+    private var rejectedCallbackCount = 0
     private let lock = NSLock()
     private var lastPose: ViturePose?
     private var lastSDKPosition: SIMD3<Double>?
@@ -84,6 +94,9 @@ final class VitureTracker {
     private var previousForRate: (time: Double, orientation: simd_quatd)?
     private var pollTimer: DispatchSourceTimer?
     private let pollQueue = DispatchQueue(label: "raydesk.viture.poll", qos: .userInteractive)
+    private let serviceQueue = DispatchQueue(label: "raydesk.viture.connection", qos: .utility)
+    private let connectionLock = NSLock()
+    private var connectionTimer: DispatchSourceTimer?
     private var connected = true
     private var lastConnectionCheck = -Double.infinity
     private let settingsLock = NSLock()
@@ -122,8 +135,16 @@ final class VitureTracker {
         lock.withLock { imuSample }
     }
 
+    var diagnosticIMU: (angularVelocity: SIMD3<Double>, sampleTime: Double, nativeTime: Double, arrivalTime: Double)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let sample = imuSample else { return nil }
+        return (sample.angularVelocity, nativeToHost(sample.time), sample.time, imuArrivalTime)
+    }
+
     private init(library: VitureLibrary, device: VitureDevice, productID: Int32, productName: String?,
-                 clock: @escaping () -> Double, connectionCheck: @escaping () -> Bool) {
+                 clock: @escaping () -> Double, connectionCheck: @escaping () -> Bool,
+                 poseMode: ViturePoseMode, nativeToHost: @escaping (Double) -> Double) {
         self.clock = clock
         self.connectionCheck = connectionCheck
         startedAt = clock()
@@ -131,6 +152,8 @@ final class VitureTracker {
         self.device = device
         self.productID = productID
         self.productName = productName
+        self.poseMode = poseMode
+        self.nativeToHost = nativeToHost
     }
 
     /// Ищет очки, загружает SDK и запускает трекинг.
@@ -138,7 +161,7 @@ final class VitureTracker {
     /// - Returns: готовый трекер либо `nil`, если Luma Ultra нет в системе.
     /// - Throws: `StartError`, если очки найдены, но SDK не смог их поднять.
     static func start(searchPaths: [String] = VitureLibrary.defaultSearchPaths(),
-                      library: VitureLibrary? = nil) throws -> VitureTracker? {
+                      library: VitureLibrary? = nil, poseMode: ViturePoseMode = .polling) throws -> VitureTracker? {
         let connected = VitureUSB.connectedDevices()
         guard let found = connected.first(where: { $0.productID == 0x1104 }) else { return nil }
         let sdk: VitureLibrary
@@ -155,27 +178,35 @@ final class VitureTracker {
         guard let device = sdk.createDevice(productID: found.productID) else {
             throw StartError.deviceNotCreated(productID: found.productID)
         }
-        return try start(library: sdk, device: device, productID: found.productID, productName: found.name)
+        return try start(library: sdk, device: device, productID: found.productID, productName: found.name, poseMode: poseMode)
     }
 
     static func start(library: VitureLibrary, device: VitureDevice, productID: Int32, productName: String?,
                       automaticallyPoll: Bool = true,
                       clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime },
-                      connectionCheck: (() -> Bool)? = nil) throws -> VitureTracker {
+                      connectionCheck: (() -> Bool)? = nil, poseMode: ViturePoseMode = .polling,
+                      nativeToHost: @escaping (Double) -> Double = VitureNativeClock.hostTime) throws -> VitureTracker {
         var ready = false
         defer { if !ready { device.close() } }
         guard device.kind == .carina, device.setSixDegreesOfFreedom(true) else {
             throw StartError.startupFailed("setSixDegreesOfFreedom", code: -1)
         }
-        let initializeCode = device.initializeCode(cacheDirectory: VitureLibrary.defaultCacheDirectory())
+        let initializeCode = device.initializeCode(config: poseMode.configuration, cacheDirectory: VitureLibrary.defaultCacheDirectory())
         guard initializeCode == 0 else {
             throw StartError.startupFailed("initialize", code: initializeCode ?? -1)
         }
+        guard poseMode != .callback || device.supportsNativePose else {
+            throw StartError.sdkUnavailable("native GL pose API для callback недоступен")
+        }
         let tracker = VitureTracker(library: library, device: device, productID: productID, productName: productName,
-                                    clock: clock, connectionCheck: connectionCheck ?? { VitureUSB.connectedDevices().contains { $0.productID == productID } })
+                                    clock: clock, connectionCheck: connectionCheck ?? { VitureUSB.connectedDevices().contains { $0.productID == productID } },
+                                    poseMode: poseMode, nativeToHost: nativeToHost)
+        let poseClock: ((Double) -> Void)? = poseMode == .callback ? { [weak tracker] timestamp in
+            tracker?.receivePoseClock(timestamp)
+        } : nil
         guard device.registerCallbacks(imu: { [weak tracker] acceleration, angularVelocity, time in
             tracker?.store(imu: acceleration, angularVelocity: angularVelocity, time: time)
-        }) else {
+        }, poseClock: poseClock) else {
             throw StartError.startupFailed("registerCallbacks", code: -1)
         }
         let startCode = device.startCode()
@@ -183,8 +214,62 @@ final class VitureTracker {
             throw StartError.startupFailed("start", code: startCode ?? -1)
         }
         ready = true
+        tracker.activateCallbackDelivery()
         if automaticallyPoll { tracker.startPolling() }
         return tracker
+    }
+
+    private func activateCallbackDelivery() {
+        lock.lock()
+        defer { lock.unlock() }
+        callbackReady = true
+        guard pendingCallback != nil, !callbackScheduled else { return }
+        callbackScheduled = true
+        pollQueue.async { [weak self] in self?.consumePoseClock() }
+    }
+
+    private func receivePoseClock(_ timestamp: Double) {
+        let host = nativeToHost(timestamp)
+        let now = clock()
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped else { return }
+        guard timestamp.isFinite, host.isFinite, timestamp > lastCallbackTimestamp,
+              host <= now + 0.005, host >= now - 0.25, host >= callbackNotBefore else {
+            rejectedCallbackCount += 1
+            return
+        }
+        lastCallbackTimestamp = timestamp
+        callbackCount += 1
+        pendingCallback = (timestamp, host)
+        guard callbackReady, !callbackScheduled else { return }
+        callbackScheduled = true
+        pollQueue.async { [weak self] in self?.consumePoseClock() }
+    }
+
+    private func consumePoseClock() {
+        let sample = lock.withLock { () -> (native: Double, host: Double)? in
+            guard !stopped else { pendingCallback = nil; callbackScheduled = false; return nil }
+            guard let sample = pendingCallback else { callbackScheduled = false; return nil }
+            pendingCallback = nil
+            return sample
+        }
+        guard let sample else { return }
+        let pose = device.nativePose(at: sample.native)
+        accept(pose, at: clock(), poseTime: sample.host)
+        lock.lock()
+        processedCallbackCount += 1
+        let again = !stopped && pendingCallback != nil
+        if !again { callbackScheduled = false }
+        lock.unlock()
+        if again { pollQueue.async { [weak self] in self?.consumePoseClock() } }
+    }
+
+    func takeCallbackCounts() -> (received: Int, processed: Int, rejected: Int) {
+        lock.withLock {
+            defer { callbackCount = 0; processedCallbackCount = 0; rejectedCallbackCount = 0 }
+            return (callbackCount, processedCallbackCount, rejectedCallbackCount)
+        }
     }
 
     /// Текущая поза очков.
@@ -195,15 +280,18 @@ final class VitureTracker {
         poseSample(predictTime: predictTime)?.pose
     }
 
-    func poseSample(predictTime: Double = 0) -> (pose: ViturePose, predictionHorizon: Double)? {
+    func poseSample(predictTime: Double = 0, extrapolate: Bool = true)
+        -> (pose: ViturePose, predictionHorizon: Double, sampleTime: Double, maximumPredictionHorizon: Double, angularVelocity: SIMD3<Double>?)? {
         lock.lock()
         defer { lock.unlock() }
         guard !stopped, let lastPose else { return nil }
         let now = clock()
-        guard usesExtrapolation, predictTime > 0, let gyro = freshGyro(at: now) else { return (lastPose, 0) }
-        var horizon = min(0.05, max(0, now - lastOutputTime) + predictTime)
-        if usesFusion { horizon = min(horizon, fusion.remainingPredictionTime(at: now)) }
-        return (lastPose.extrapolated(by: horizon, rate: gyro - fusion.gyroBias), horizon)
+        guard usesExtrapolation, predictTime.isFinite, predictTime >= 0, let gyro = freshGyro(at: now) else { return (lastPose, 0, lastOutputTime, 0, nil) }
+        let maximumHorizon = usesFusion ? min(0.05, max(0, fusion.remainingPredictionTime(at: now))) : 0.05
+        let horizon = min(maximumHorizon, max(0, now - lastOutputTime) + predictTime)
+        let rate = gyro - fusion.gyroBias
+        if !extrapolate { return (lastPose, horizon, lastOutputTime, maximumHorizon, rate) }
+        return (lastPose.extrapolated(by: horizon, rate: rate), horizon, lastOutputTime + horizon, maximumHorizon, rate)
     }
 
     /// Запускает опрос позы в отдельном потоке.
@@ -212,6 +300,12 @@ final class VitureTracker {
     /// а главный поток рисует кадр и держит виртуальные дисплеи — его остановка
     /// и есть «картинка тормозит» и срабатывание watchdog.
     private func startPolling() {
+        let connectionTimer = DispatchSource.makeTimerSource(queue: serviceQueue)
+        connectionTimer.schedule(deadline: .now(), repeating: 2)
+        connectionTimer.setEventHandler { [weak self] in self?.refreshConnection(force: true) }
+        self.connectionTimer = connectionTimer
+        connectionTimer.resume()
+        guard poseMode == .polling else { return }
         let timer = DispatchSource.makeTimerSource(queue: pollQueue)
         timer.schedule(deadline: .now(), repeating: 1.0 / 120.0)
         timer.setEventHandler { [weak self] in self?.pollOnQueue() }
@@ -220,6 +314,7 @@ final class VitureTracker {
     }
 
     func poll() {
+        refreshConnection()
         pollQueue.sync { pollOnQueue() }
     }
 
@@ -230,10 +325,12 @@ final class VitureTracker {
         return rate
     }
 
-    private func pollOnQueue() {
+    private func refreshConnection(force: Bool = false) {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
         guard !lock.withLock({ stopped }) else { return }
         let pollTime = clock()
-        if pollTime - lastConnectionCheck > 2 {
+        if force || pollTime - lastConnectionCheck > 2 {
             lastConnectionCheck = pollTime
             let present = connectionCheck()
             lock.withLock {
@@ -245,25 +342,29 @@ final class VitureTracker {
                 }
             }
         }
-        guard lock.withLock({ connected && !stopped }) else { return }
+    }
+
+    private func pollOnQueue() {
+        guard !lock.withLock({ stopped || !connected }) else { return }
+        guard poseMode == .polling else { return }
         let pose = device.pose(predictTime: 0)
-        var holdingChanged: Bool?
+        let now = clock()
+        accept(pose, at: now, poseTime: now)
+    }
+
+    private func accept(_ pose: ViturePose?, at now: Double, poseTime: Double) {
+        var message: String?
         lock.lock()
         defer {
             lock.unlock()
-            if let holdingChanged {
-                log(holdingChanged
-                    ? "VITURE: положение 6DoF удерживается — недостоверное смещение или потеря трекинга"
-                    : "VITURE: положение 6DoF восстановлено без скачка сцены")
-            }
+            if let message { serviceQueue.async { log(message) } }
         }
-        guard !stopped else { return }
-        let now = clock()
+        guard !stopped, connected else { return }
         let gyro = freshGyro(at: now)
         let speed = gyro.map { length($0 - fusion.gyroBias) } ?? 0
         frozenPose.update(pose: pose, speed: speed, at: now)
         if pose != nil {
-            lastPoseTime = now
+            lastPoseTime = poseTime
             if let position = pose?.position, position.x.isFinite, position.y.isFinite, position.z.isFinite {
                 lastSDKPosition = position
             }
@@ -287,10 +388,13 @@ final class VitureTracker {
         let wasHolding = positionGuard.isHolding
         result.position = positionGuard.update(pose?.position, stable: pose?.isStable == true, at: now)
         if positionGuard.isHolding != wasHolding {
-            holdingChanged = positionGuard.isHolding
+            message = positionGuard.isHolding
+                ? "VITURE: положение 6DoF удерживается — недостоверное смещение или потеря трекинга"
+                : "VITURE: положение 6DoF восстановлено без скачка сцены"
         }
         if useFusion, let fused { result.orientation = fused }
-        if pose != nil || (useFusion && fused != nil && gyro != nil) { lastOutputTime = now }
+        if useFusion && pose?.isStable != true && fused != nil && gyro != nil { lastOutputTime = now }
+        else if pose != nil { lastOutputTime = poseTime }
         if let previous = previousForRate {
             let dt = now - previous.time
             if dt > 1e-6, dt < 0.5 {
@@ -390,6 +494,10 @@ final class VitureTracker {
                 previousForRate = nil
                 driftMeter = PoseDriftMeter()
                 positionGuard = ViturePositionGuard()
+                if poseMode == .callback {
+                    pendingCallback = nil
+                    callbackNotBefore = clock()
+                }
                 return true
             }
             if didReset { pollOnQueue() }
@@ -438,8 +546,11 @@ final class VitureTracker {
     func stop(completion: @escaping () -> Void = {}) {
         lock.withLock {
             stopped = true
+            pendingCallback = nil
             pollTimer?.cancel()
             pollTimer = nil
+            connectionTimer?.cancel()
+            connectionTimer = nil
         }
         pollQueue.async { [self] in
             restoreFilmMode()

@@ -91,6 +91,7 @@ public enum UIString: CaseIterable {
     case menuVitureTintUnavailable
     case menuVitureSixDof
     case menuVitureExtrapolation
+    case menuVitureCallbackPose
     case menuVitureGyroFusion
 
     case menuPicture
@@ -106,9 +107,32 @@ public enum UIString: CaseIterable {
     case menuMorePrediction
     case menuLessPrediction
     case menuStabilization
+    case pictureStabilizationAnchoredHint
+    case pictureStabilizationUnanchoredHint
     case menuWorldLockedPresentation
     case worldLockedPresentationHint
     case menuWorldLockSmoothing
+    case menuAdaptiveVSync
+    case adaptiveVSyncHint
+    case menuScanoutCompensation
+    case menuScanoutBottomToTop
+    case scanoutCompensationHint
+    case restAdaptiveSyncOn
+    case restAdaptiveSyncOff
+    case menuRestSmoothing
+    case menuRestStrength
+    case menuRestTolerance
+    case restToleranceHint
+    case menuRestLight
+    case menuRestMedium
+    case menuRestStrong
+    case menuRestIndicator
+    case restPhaseDisabled
+    case restPhaseUnavailable
+    case restPhaseWaiting
+    case restPhaseMoving
+    case restPhaseResting
+    case restStrengthCaption
     case menuStabilizationOff
     case menuStabilizationWeak
     case menuStabilizationMedium
@@ -357,6 +381,7 @@ public enum UIString: CaseIterable {
         case .menuVitureTintUnavailable: "Автозатемнение недоступно в SDK"
         case .menuVitureSixDof: "Положение головы по 6DoF"
         case .menuVitureExtrapolation: "Экстраполяция позы между отсчётами"
+        case .menuVitureCallbackPose: "Поза через callback (эксперимент)"
         case .menuVitureGyroFusion: "Гироскоп при краткой потере трекинга"
 
         case .menuPicture: "Картинка"
@@ -372,9 +397,32 @@ public enum UIString: CaseIterable {
         case .menuMorePrediction: "Предсказание больше   ⌃⌥0"
         case .menuLessPrediction: "Предсказание меньше   ⌃⌥9"
         case .menuStabilization: "Стабилизация картинки"
+        case .pictureStabilizationAnchoredHint: "Сглаживает только в покое, сохраняя закрепление при поворотах. Выбор силы отключает Adaptive VSync, который обходит этот фильтр. Компенсация развёртки работает независимо."
+        case .pictureStabilizationUnanchoredHint: "Сглаживает ориентацию при выключенном закреплении экранов."
         case .menuWorldLockedPresentation: "Закреплять при поворотах"
         case .worldLockedPresentationHint: "Удерживает экраны при поворотах головы; работает с RayNeo и VITURE. Лёгкое сглаживание можно переключить отдельно."
         case .menuWorldLockSmoothing: "Лёгкое сглаживание при закреплении"
+        case .menuAdaptiveVSync: "Adaptive VSync в покое"
+        case .menuScanoutCompensation: "Компенсация развёртки"
+        case .menuScanoutBottomToTop: "Развёртка снизу вверх"
+        case .scanoutCompensationHint: "Экспериментальный прогноз для разных строк экрана. Выключите для сравнения в этой же сборке. Направление можно поменять отдельно."
+        case .adaptiveVSyncHint: "Сохраняет компенсацию микродвижений и уменьшает ожидание показа в покое. При движении включает VSync. В покое возможны разрывы изображения; сглаживание ориентации в покое не применяется."
+        case .restAdaptiveSyncOn: "Adaptive VSync: синхронизация"
+        case .restAdaptiveSyncOff: "Adaptive VSync: быстрый вывод"
+        case .menuRestSmoothing: "Сглаживать только в покое"
+        case .menuRestStrength: "Сила сглаживания в покое"
+        case .menuRestTolerance: "Порог покоя"
+        case .restToleranceHint: "Коэффициент расширяет допустимые мелкие движения. Большее значение дольше сохраняет покой, но может захватывать медленные повороты."
+        case .menuRestLight: "Лёгкая"
+        case .menuRestMedium: "Средняя"
+        case .menuRestStrong: "Сильная"
+        case .menuRestIndicator: "Показывать статус покоя на сфере"
+        case .restPhaseDisabled: "Выключено"
+        case .restPhaseUnavailable: "Нет устойчивого трекинга"
+        case .restPhaseWaiting: "Ожидание покоя"
+        case .restPhaseMoving: "Движение"
+        case .restPhaseResting: "Покой"
+        case .restStrengthCaption: "Сила: %@"
         case .menuStabilizationOff: "Выключена"
         case .menuStabilizationWeak: "Слабая"
         case .menuStabilizationMedium: "Средняя"
@@ -614,6 +662,7 @@ public enum UIString: CaseIterable {
         case .menuVitureTintUnavailable: "Automatic tint unavailable in SDK"
         case .menuVitureSixDof: "Head position by 6DoF"
         case .menuVitureExtrapolation: "Pose extrapolation between samples"
+        case .menuVitureCallbackPose: "Callback pose (experimental)"
         case .menuVitureGyroFusion: "Gyroscope during brief tracking loss"
 
         case .menuPicture: "Picture"
@@ -629,9 +678,32 @@ public enum UIString: CaseIterable {
         case .menuMorePrediction: "More prediction   ⌃⌥0"
         case .menuLessPrediction: "Less prediction   ⌃⌥9"
         case .menuStabilization: "Picture stabilisation"
+        case .pictureStabilizationAnchoredHint: "Smooths only while still and keeps screens anchored during turns. Selecting a strength disables Adaptive VSync, which bypasses this filter. Scanout compensation works independently."
+        case .pictureStabilizationUnanchoredHint: "Smooths orientation while screen anchoring is disabled."
         case .menuWorldLockedPresentation: "Keep screens fixed when turning"
         case .worldLockedPresentationHint: "Keeps screens in place as you turn your head; works with RayNeo and VITURE. Light smoothing can be toggled separately."
         case .menuWorldLockSmoothing: "Light smoothing while keeping screens fixed"
+        case .menuAdaptiveVSync: "Adaptive VSync at rest"
+        case .menuScanoutCompensation: "Scanout compensation"
+        case .menuScanoutBottomToTop: "Bottom-to-top scanout"
+        case .scanoutCompensationHint: "Experimental prediction for different screen rows. Turn off to compare within this build. Scanout direction can be reversed separately."
+        case .adaptiveVSyncHint: "Preserves micro-motion compensation and reduces presentation waiting at rest. Enables VSync during movement. Tearing is possible at rest; rest-only pose smoothing is bypassed."
+        case .restAdaptiveSyncOn: "Adaptive VSync: synchronized"
+        case .restAdaptiveSyncOff: "Adaptive VSync: immediate output"
+        case .menuRestSmoothing: "Smooth only while still"
+        case .menuRestStrength: "Stillness smoothing strength"
+        case .menuRestTolerance: "Stillness threshold"
+        case .restToleranceHint: "The multiplier expands tolerated small movements. Higher values retain stillness longer and may include slow turns."
+        case .menuRestLight: "Light"
+        case .menuRestMedium: "Medium"
+        case .menuRestStrong: "Strong"
+        case .menuRestIndicator: "Show stillness status on sphere"
+        case .restPhaseDisabled: "Disabled"
+        case .restPhaseUnavailable: "Tracking unavailable"
+        case .restPhaseWaiting: "Waiting for stillness"
+        case .restPhaseMoving: "Moving"
+        case .restPhaseResting: "Still"
+        case .restStrengthCaption: "Strength: %@"
         case .menuStabilizationOff: "Off"
         case .menuStabilizationWeak: "Weak"
         case .menuStabilizationMedium: "Medium"

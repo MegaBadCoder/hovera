@@ -8,6 +8,8 @@ enum ScreenTextMode: String, CaseIterable {
 }
 
 final class Renderer: NSObject, MTKViewDelegate {
+    let sceneTimings = FrameTimeline(capacity: 240)
+    let warpTimings = FrameTimeline(capacity: 240)
     private let device: MTLDevice
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
@@ -20,6 +22,10 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let gridVertexCount: Int
     private let depthState: MTLDepthStencilState
     private let sampler: MTLSamplerState
+    private weak var outputLayer: CAMetalLayer?
+    private var originalDisplaySyncEnabled = true
+    private(set) var displaySyncEnabled = true
+    private let restIndicator: RestStatusIndicator
     private let rotationalCompositor: RotationalCompositor
     private(set) var independentReprojection: AsyncReprojection?
     private var independentPool: ReprojectionFramePool?
@@ -43,12 +49,37 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     var showsGrid = false
     var worldLockedPresentation = true {
-        didSet { resetWorldLockSmoothing() }
+        didSet { resetWorldLockSmoothing(invalidateResources: true) }
     }
     var worldLockSmoothing = true {
         didSet { resetWorldLockSmoothing() }
     }
+    var adaptiveVSync = false {
+        didSet { resetWorldLockSmoothing() }
+    }
+    var scanoutEnabled = true
+    var scanoutBottomToTop = false
+    var restSmoothing = false {
+        didSet { resetWorldLockSmoothing() }
+    }
+    var restStrength: RestStabilizationStrength = .light {
+        didSet { resetWorldLockSmoothing() }
+    }
+    var restTolerance = 1.0 {
+        didSet { resetWorldLockSmoothing() }
+    }
+    var showsRestIndicator = false {
+        didSet { independentEpoch += 1 }
+    }
+    private(set) var restPhase: RestStabilizationPhase = .waiting
     private var worldLockStabilizer = OrientationStabilizer.worldLocked
+    private var worldLockPrediction = WorldLockPrediction()
+    private var restPresentation = RestPresentationController()
+    private var adaptivePresentationClock = AdaptivePresentationClock()
+    private var presentationPacer = PresentationFramePacer(refreshPeriod: 1 / 120)
+    private var presentationRefreshPeriod = 1.0 / 120
+    private(set) var restStabilizing = false
+    private(set) var restCorrection = 0.0
     private var lastWorldLockSampleTime: Double?
     private(set) var lastReprojectionAngle = 0.0
     private(set) var lastReprojectionApplied = false
@@ -58,7 +89,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         get { headPipeline.calibration }
         set {
             headPipeline.calibration = newValue
-            resetWorldLockSmoothing()
+            resetWorldLockSmoothing(invalidateResources: true)
         }
     }
     var stabilizer: OrientationStabilizer {
@@ -140,6 +171,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         rotationalCompositor = try RotationalCompositor(device: device, pixelFormat: view.colorPixelFormat,
                                                         depthFormat: view.depthStencilPixelFormat, sampleCount: view.sampleCount)
 
+        restIndicator = try RestStatusIndicator(device: device, pixelFormat: view.colorPixelFormat)
+
         let library = try device.makeLibrary(source: Renderer.shaderSource, options: nil)
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.vertexFunction = library.makeFunction(name: "screenVertex")
@@ -205,22 +238,34 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         CVMetalTextureCacheCreate(nil, nil, device, nil, &textureCache)
         super.init()
+        outputLayer = view.layer as? CAMetalLayer
+        originalDisplaySyncEnabled = outputLayer?.displaySyncEnabled ?? true
+        outputLayer?.maximumDrawableCount = AsyncReprojection.maximumDrawableCount
+        presentationRefreshPeriod = 1 / Double(max(1, view.preferredFramesPerSecond))
+        presentationPacer = PresentationFramePacer(refreshPeriod: presentationRefreshPeriod)
     }
 
     func startIndependentReprojection(view: MTKView, framesPerSecond: Int) throws {
         stopIndependentReprojection()
+        let displayID = view.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
+        let reportedRate = displayID.flatMap { CGDisplayCopyDisplayMode($0.uint32Value)?.refreshRate } ?? 0
+        let actualRate = reportedRate.isFinite && (30...240).contains(reportedRate) ? reportedRate : Double(max(1, framesPerSecond))
+        presentationRefreshPeriod = 1 / actualRate
+        log(String(format: "scanout timing: configured=%dHz displayMode=%.3fHz period=%.3fms",
+                   framesPerSecond, reportedRate, presentationRefreshPeriod * 1000))
         guard let layer = view.layer as? CAMetalLayer else { throw RendererError.noMetal }
         let presenter = try AsyncReprojection(device: device, pixelFormat: view.colorPixelFormat)
         view.delegate = nil
         view.isPaused = true
         view.enableSetNeedsDisplay = false
         independentReprojection = presenter
-        presenter.start(layer: layer, framesPerSecond: framesPerSecond)
+        presenter.start(layer: layer, framesPerSecond: Int(actualRate.rounded()), refreshPeriod: presentationRefreshPeriod)
     }
 
     func stopIndependentReprojection() {
         independentReprojection?.stop()
         independentReprojection = nil
+        setFallbackDisplaySyncEnabled(originalDisplaySyncEnabled)
         invalidateIndependentFrames()
     }
 
@@ -231,7 +276,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         independentReprojection?.use(nil)
     }
 
-    private func prepareIndependentPool(size: CGSize) throws -> ReprojectionFramePool {
+    func prepareIndependentPool(size: CGSize) throws -> ReprojectionFramePool {
         let displaySize = SIMD2(Int(size.width), Int(size.height))
         if let independentPool, independentPool.resources[0].displaySize == displaySize { return independentPool }
         invalidateIndependentFrames()
@@ -251,6 +296,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         lastReprojectionAngle = state.angle
         lastReprojectionApplied = worldLockedPresentation
         usedExternalOrientation = state.external
+        displaySyncEnabled = state.displaySyncEnabled
+        restPhase = state.restPhase
+        restStabilizing = state.restStabilizing
+        restCorrection = state.restCorrection
     }
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
@@ -343,15 +392,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         currentHeadOffset = headFollower.follow(baseOffset, dt: frameSeconds)
 
         guard let commandBuffer = queue.makeCommandBuffer() else { return }
-        var retainedFrames: [CVMetalTexture] = []
-        for slot in slots {
-            let frame = uploadLatestFrame(slot: slot, commandBuffer: commandBuffer)
-            if let retained = frame.retained {
-                retainedFrames.append(retained)
-            }
-            trackStalls(slot: slot, at: now)
-        }
-
         let size = view.drawableSize
         guard size.width > 0, size.height > 0 else { return }
         var writingPool: ReprojectionFramePool?
@@ -376,6 +416,16 @@ final class Renderer: NSObject, MTKViewDelegate {
             }
         } else {
             reprojectionTarget = prepareReprojection(size: size)
+        }
+        var uploads: [(slot: ScreenSlot, upload: CapturedTexture.Upload)] = []
+        for (index, slot) in slots.enumerated() {
+            if meditation.eased < 1, scene.focus.map({ $0.screen == index }) ?? true,
+               let cache = textureCache,
+               let upload = slot.contents.prepare(device: device, cache: cache, command: commandBuffer) {
+                uploads.append((slot, upload))
+            }
+            _ = slot.noteFrameArrived()
+            trackStalls(slot: slot, at: now)
         }
         guard let pass = reprojectionTarget?.pass ?? view.currentRenderPassDescriptor,
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
@@ -413,7 +463,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         for (i, (slot, pose)) in zip(slots, scene.screens).enumerated() where screenOpacity > 0 {
             if let focus = scene.focus, focus.screen != i { continue }
             let model = (scene.focus?.pose ?? pose).modelMatrix
-            let texture = slot.texture ?? placeholder
+            let texture = uploads.first(where: { $0.slot === slot })?.upload.texture ?? slot.texture ?? placeholder
             let selectedForSwap = scene.swapSource == i
             let moving = selectedForSwap || scene.grabbed == i || draggingScreen == i || snappedNeighbor == i
             let borderAlpha: Float = moving ? 1.0 : (!showsScreenBorders ? 0 : (cursorScreen == i ? 0.6 : 0.25))
@@ -439,7 +489,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
         encoder.endEncoding()
 
-        commandBuffer.addCompletedHandler { _ in _ = retainedFrames }
         if let writingPool, let ticket {
             let source: ReprojectionPoseSource
             if external != nil {
@@ -452,28 +501,56 @@ final class Renderer: NSObject, MTKViewDelegate {
             let frame = ReprojectionFrame(orientation: head, position: currentHeadOffset,
                                           verticalFOV: Float(verticalFOV * .pi / 180), calibration: calibration,
                                           source: source, worldLocked: worldLockedPresentation,
-                                          smoothing: worldLockSmoothing, epoch: independentEpoch, created: now)
+                                          smoothing: worldLockSmoothing, adaptiveVSync: adaptiveVSync, restSmoothing: restSmoothing,
+                                          restTolerance: restTolerance, restStrength: restStrength, indicatorYaw: showsRestIndicator ? scene.centerYaw : nil,
+                                          epoch: independentEpoch, created: now,
+                                          scanoutEnabled: scanoutEnabled, scanoutBottomToTop: scanoutBottomToTop)
             commandBuffer.addCompletedHandler { buffer in
                 writingPool.complete(ticket, metadata: buffer.status == .completed ? frame : nil)
             }
             submitted = true
-            commandBuffer.commit()
+            commitScene(commandBuffer, uploads: uploads, cpuStart: now)
             return
         }
         if let reprojectionTarget {
-            commandBuffer.commit()
+            commitScene(commandBuffer, uploads: uploads, cpuStart: now)
             presentReprojectedScene(reprojectionTarget, sceneHead: head, externalSource: external != nil,
                                     view: view, targetTime: targetTime, presentTime: presentTime)
             return
         }
 
         guard let drawable = view.currentDrawable else { return }
+        setFallbackDisplaySyncEnabled(originalDisplaySyncEnabled)
+        restPhase = .disabled
+        restStabilizing = false
+        restCorrection = 0
+        do {
+            try encodeRestIndicator(phase: .disabled, head: head, destination: drawable.texture, commandBuffer: commandBuffer)
+        } catch {
+            log("rest indicator encode failed: \(error)")
+            return
+        }
 
         drawable.addPresentedHandler { [presentation] drawable in
             presentation.observe(target: targetTime, presented: drawable.presentedTime)
         }
         commandBuffer.present(drawable)
-        commandBuffer.commit()
+        commitScene(commandBuffer, uploads: uploads, cpuStart: now)
+    }
+
+    private func commitScene(_ command: MTLCommandBuffer, uploads: [(slot: ScreenSlot, upload: CapturedTexture.Upload)], cpuStart: Double) {
+        let timingID = sceneTimings.begin(cpuStart: cpuStart, committed: CACurrentMediaTime(), sourceTime: nil, synchronized: nil)
+        for entry in uploads { entry.slot.contents.commit(entry.upload) }
+        command.addCompletedHandler { [sceneTimings] buffer in
+            sceneTimings.completed(timingID, gpuStart: buffer.gpuStartTime, gpuEnd: buffer.gpuEndTime)
+            if buffer.status == .error {
+                DispatchQueue.main.async {
+                    for entry in uploads { entry.slot.contents.invalidate(entry.upload) }
+                }
+            }
+            _ = uploads
+        }
+        command.commit()
     }
 
     private func prepareReprojection(size: CGSize) -> RotationalCompositor.Target? {
@@ -489,27 +566,78 @@ final class Renderer: NSObject, MTKViewDelegate {
         }
     }
 
-    private func lateOrientation(at time: Double, externalSource: Bool, fallback: simd_quatd) -> simd_quatd {
+    private func lateOrientation(at time: Double, externalSource: Bool, fallback: simd_quatd)
+        -> (orientation: simd_quatd, motion: simd_quatd, stable: Bool, scanoutBudget: Double) {
         if externalSource {
-            guard let pose = externalPose?(time) else { return fallback }
+            if let source = independentSource, source.predictsFromOrientation,
+               let pose = source.sample(time) {
+                lastPredictionHorizon = pose.horizon
+                let motion = calibration.apply(to: pose.orientation)
+                let trustedWorldRate = pose.bodyAngularVelocity.map { calibration.apply(toAngularVelocity: $0, head: pose.orientation) }
+                let predicted = worldLockPrediction.predict(motion, at: CACurrentMediaTime(),
+                                                           sampleTime: pose.sampleTime, horizon: pose.horizon, smoothing: worldLockSmoothing,
+                                                           worldAngularVelocity: trustedWorldRate)
+                return (predicted, motion, pose.isStable, max(0, pose.maximumPredictionHorizon - pose.horizon))
+            }
+            guard let pose = externalPose?(time) else { return (fallback, fallback, false, 0) }
             lastPredictionHorizon = pose.predictionHorizon
-            return calibration.apply(to: pose.orientation)
+            let head = calibration.apply(to: pose.orientation)
+            return (head, head, false, 0)
         }
-        let sample = headPipeline.worldLockedSample(at: time)
+        let source = ReprojectionPoseSource.rayNeo(filter, bias: headPipeline.predictionBias,
+                                                 limit: headPipeline.maxPrediction, fallback: headPipeline.predictionSeconds)
+        guard let sample = source.sample(time) else { return (fallback, fallback, false, 0) }
         lastPredictionHorizon = sample.horizon
-        return sample.orientation
+        let motion = calibration.apply(to: sample.orientation)
+        let trustedWorldRate = sample.bodyAngularVelocity.map { calibration.apply(toAngularVelocity: $0, head: sample.orientation) }
+        let predicted = worldLockPrediction.predict(motion, at: CACurrentMediaTime(),
+                                                   sampleTime: sample.sampleTime, horizon: sample.horizon, smoothing: worldLockSmoothing,
+                                                   worldAngularVelocity: trustedWorldRate)
+        return (predicted, motion, sample.isStable, max(0, sample.maximumPredictionHorizon - sample.horizon))
     }
 
     private func presentReprojectedScene(_ target: RotationalCompositor.Target, sceneHead: simd_quatd,
                                         externalSource: Bool, view: MTKView, targetTime: Double, presentTime: Double) {
-        guard let drawable = view.currentDrawable, let commandBuffer = queue.makeCommandBuffer() else { return }
-        let latePresentTime = max(presentTime, CACurrentMediaTime())
-        let predictedHead = lateOrientation(at: latePresentTime, externalSource: externalSource, fallback: sceneHead)
-        let lateHead = smoothWorldLockedOrientation(predictedHead)
-        let warp = RotationalReprojection(scene: sceneHead, display: lateHead, verticalFOV: Float(verticalFOV * .pi / 180),
+        guard let drawable = view.currentDrawable else { return }
+        let now = CACurrentMediaTime()
+        if adaptiveVSync {
+            let source: ReprojectionPoseSource? = externalSource ? independentSource
+                : .rayNeo(filter, bias: headPipeline.predictionBias,
+                          limit: headPipeline.maxPrediction, fallback: headPipeline.predictionSeconds)
+            let sample = source?.sample(now)
+            let motion = sample.map { calibration.apply(to: $0.orientation) } ?? sceneHead
+            _ = restPresentation.filter(motion, motion: motion, at: now, restSmoothing: restSmoothing,
+                                        adaptiveVSync: true, stable: sample?.isStable == true,
+                                        strength: restStrength, tolerance: restTolerance)
+        }
+        let frameClock = adaptivePresentationClock
+        let latePresentTime = adaptiveVSync
+            ? frameClock.targetTime(now: now, displayTarget: targetTime, synchronized: restPresentation.displaySyncEnabled)
+            : max(presentTime, now)
+        let late = lateOrientation(at: latePresentTime, externalSource: externalSource, fallback: sceneHead)
+        let framePacer = presentationPacer
+        framePacer.updateMotion(late.motion, at: now, stable: adaptiveVSync && late.stable)
+        if framePacer.consumeDrain(at: now) { return }
+        guard let commandBuffer = queue.makeCommandBuffer() else { return }
+        let predictedHead = late.orientation
+        let smoothsExternalPose = !adaptiveVSync && externalSource && independentSource?.predictsFromOrientation != true
+        let baseHead = smoothsExternalPose ? smoothWorldLockedOrientation(predictedHead) : predictedHead
+        let lateHead = adaptiveVSync ? baseHead
+            : restPresentation.filter(baseHead, motion: late.motion, at: now,
+                                      restSmoothing: restSmoothing, adaptiveVSync: false,
+                                      stable: late.stable, strength: restStrength, tolerance: restTolerance)
+        restPhase = restPresentation.phase
+        restStabilizing = restPresentation.isSmoothing
+        restCorrection = restPresentation.correctionRadians
+        setFallbackDisplaySyncEnabled(adaptiveVSync ? restPresentation.displaySyncEnabled : originalDisplaySyncEnabled)
+        let scanout = ScanoutPrediction(reference: lateHead, angularVelocity: worldLockPrediction.predictionAngularVelocity,
+                                         duration: presentationRefreshPeriod, maximumAdditionalTime: late.scanoutBudget,
+                                         enabled: scanoutEnabled && late.stable, bottomToTop: scanoutBottomToTop)
+        let warp = RotationalReprojection(scene: sceneHead, displayTop: scanout.top, displayBottom: scanout.bottom, verticalFOV: Float(verticalFOV * .pi / 180),
                                          aspect: Float(target.displaySize.x) / Float(target.displaySize.y), overscan: target.overscan)
         do {
             try rotationalCompositor.encode(warp, source: target.color, destination: drawable.texture, commandBuffer: commandBuffer)
+            try encodeRestIndicator(phase: restPhase, head: lateHead, destination: drawable.texture, commandBuffer: commandBuffer)
         } catch {
             log("rotational reprojection encode failed: \(error)")
             return
@@ -518,16 +646,52 @@ final class Renderer: NSObject, MTKViewDelegate {
         lastReprojectionAngle = 2 * acos(min(1, abs(simd_dot(sceneHead.vector, lateHead.vector))))
         lastReprojectionApplied = true
         if !externalSource { rememberPrediction(for: latePresentTime, orientation: predictedHead) }
-        drawable.addPresentedHandler { [presentation] drawable in
-            presentation.observe(target: targetTime, presented: drawable.presentedTime)
+        let adaptive = adaptiveVSync
+        let submittedDisplaySync = displaySyncEnabled
+        let timingID = warpTimings.begin(cpuStart: now, committed: CACurrentMediaTime(), sourceTime: nil,
+                                         synchronized: submittedDisplaySync)
+        commandBuffer.addCompletedHandler { [warpTimings] buffer in
+            warpTimings.completed(timingID, gpuStart: buffer.gpuStartTime, gpuEnd: buffer.gpuEndTime)
+        }
+        drawable.addPresentedHandler { [presentation, warpTimings] drawable in
+            warpTimings.presented(timingID, at: drawable.presentedTime)
+            if adaptive {
+                frameClock.observe(now: now, displayTarget: targetTime, presented: drawable.presentedTime,
+                                   synchronized: submittedDisplaySync)
+                framePacer.observe(renderStart: now, presented: drawable.presentedTime, now: CACurrentMediaTime())
+            } else {
+                presentation.observe(target: targetTime, presented: drawable.presentedTime)
+            }
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
 
-    private func resetWorldLockSmoothing() {
-        invalidateIndependentFrames()
+    private func encodeRestIndicator(phase: RestStabilizationPhase, head: simd_quatd,
+                                     destination: MTLTexture, commandBuffer: MTLCommandBuffer) throws {
+        guard showsRestIndicator else { return }
+        try restIndicator.encode(phase: phase, strength: restStrength, adaptiveSync: adaptiveVSync && worldLockedPresentation ? displaySyncEnabled : nil, head: head, position: currentHeadOffset,
+                                 anchorYaw: scene.centerYaw, verticalFOV: Float(verticalFOV * .pi / 180),
+                                 destination: destination, commandBuffer: commandBuffer)
+    }
+
+    private func setFallbackDisplaySyncEnabled(_ enabled: Bool) {
+        guard independentReprojection == nil else { return }
+        if outputLayer?.displaySyncEnabled != enabled { outputLayer?.displaySyncEnabled = enabled }
+        displaySyncEnabled = outputLayer?.displaySyncEnabled ?? true
+    }
+
+    private func resetWorldLockSmoothing(invalidateResources: Bool = false) {
+        if invalidateResources { invalidateIndependentFrames() }
+        else { independentEpoch += 1 }
         worldLockStabilizer = .worldLocked
+        worldLockPrediction = WorldLockPrediction()
+        restPresentation = RestPresentationController()
+        adaptivePresentationClock = AdaptivePresentationClock()
+        presentationPacer = PresentationFramePacer(refreshPeriod: presentationRefreshPeriod)
+        restPhase = .waiting
+        restStabilizing = false
+        restCorrection = 0
         lastWorldLockSampleTime = nil
     }
 
@@ -584,35 +748,6 @@ final class Renderer: NSObject, MTKViewDelegate {
         let actual = headPipeline.calibration.apply(to: filter.orientation(atUptime: pending.time))
         tuner.observe(predicted: pending.orientation, actual: actual, angularVelocity: pending.angularVelocity)
         headPipeline.predictionBias = tuner.value
-    }
-
-    private func uploadLatestFrame(slot: ScreenSlot, commandBuffer: MTLCommandBuffer) -> (retained: CVMetalTexture?, live: Bool) {
-        guard let cache = textureCache, let pixelBuffer = slot.capture.takeFrame(newerThan: &slot.seenGeneration) else {
-            return (nil, slot.noteFrameArrived())
-        }
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        var cvTexture: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pixelBuffer, nil, .bgra8Unorm_srgb, width, height, 0, &cvTexture)
-        guard let cvTexture, let source = CVMetalTextureGetTexture(cvTexture) else {
-            return (nil, slot.noteFrameArrived())
-        }
-
-        if slot.texture?.width != width || slot.texture?.height != height {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: width, height: height, mipmapped: true)
-            descriptor.usage = [.shaderRead]
-            descriptor.storageMode = .private
-            slot.texture = device.makeTexture(descriptor: descriptor)
-        }
-        guard let target = slot.texture, let blit = commandBuffer.makeBlitCommandEncoder() else {
-            return (nil, slot.noteFrameArrived())
-        }
-        blit.copy(from: source, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(),
-                  sourceSize: MTLSize(width: width, height: height, depth: 1),
-                  to: target, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin())
-        blit.generateMipmaps(for: target)
-        blit.endEncoding()
-        return (cvTexture, slot.noteFrameArrived())
     }
 
     private static func worldGridLines() -> [SIMD4<Float>] {

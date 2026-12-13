@@ -5,9 +5,9 @@ import MetalKit
 final class ScreenSlot {
     let index: Int
     let virtualScreen: VirtualScreen
-    let capture = DisplayCapture()
-    var seenGeneration = 0
-    var texture: MTLTexture?
+    let contents = CapturedTexture()
+    var capture: DisplayCapture { contents.capture }
+    var texture: MTLTexture? { contents.texture }
     private var cached: CGDirectDisplayID?
     var showsLiveFrame: Bool { hasLiveCapture }
 

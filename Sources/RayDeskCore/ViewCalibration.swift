@@ -22,6 +22,15 @@ public struct ViewCalibration: Codable, Equatable {
         simd_quatd(angle: yaw, axis: SIMD3(0, 1, 0)).act(position)
     }
 
+    /// Переводит угловую скорость из осей исходной позы в мировые оси с поправкой курса.
+    /// - Parameters:
+    ///   - rate: угловая скорость в осях тела, рад/с.
+    ///   - head: исходная единичная ориентация тело→мир до ручной калибровки.
+    /// - Returns: мировая угловая скорость в рад/с; поправки наклона оптики её не меняют.
+    public func apply(toAngularVelocity rate: SIMD3<Double>, head: simd_quatd) -> SIMD3<Double> {
+        simd_quatd(angle: yaw, axis: SIMD3(0, 1, 0)).act(head.act(rate))
+    }
+
     /// Применяет поправку к ориентации головы из фильтра.
     ///
     /// - Parameter head: ориентация голова→мир из `OrientationFilter`.

@@ -83,6 +83,23 @@ extension VitureIntegrationTests {
             #expect(latest.horizon <= 0.05)
         }
 
+        @Test func adaptiveVSyncRejectsStaleVitureTrackingEvenWhenCachedPoseRemainsStable() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            tracker.usesFusion = false
+            tracker.poll()
+            let source = ReprojectionPoseSource.viture(tracker, clock: { clock.time })
+            #expect(try #require(source.sample(clock.time)).isStable)
+            clock.time += 0.2
+            #expect(try #require(source.sample(clock.time)).isStable == false)
+            tracker.poll()
+            #expect(try #require(source.sample(clock.time)).isStable)
+            clock.time -= 0.1
+            #expect(try #require(source.sample(clock.time)).isStable == false)
+        }
+
         @Test func firstPoseHasAWaitingDeadline() throws {
             let sdk = try TestVitureSDK()
             let clock = TrackerClock()
@@ -90,6 +107,23 @@ extension VitureIntegrationTests {
             defer { stop(tracker) }
             clock.time += 12
             #expect((tracker.poseAge ?? 0) >= 12)
+        }
+
+        @Test func independentViturePredictionStartsFromCurrentSDKPose() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            tracker.usesFusion = false
+            tracker.usesExtrapolation = true
+            tracker.poll()
+            sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)(1, clock.time)
+            let current = try #require(tracker.pose(predictTime: 0))
+            let source = ReprojectionPoseSource.viture(tracker, clock: { clock.time })
+            let sample = try #require(source.sample(clock.time + 0.02))
+            let error = 2 * acos(min(1, abs(simd_dot(current.orientation.vector, sample.orientation.vector))))
+            #expect(error < 1e-8)
+            #expect(abs(sample.horizon - 0.02) < 1e-10)
         }
 
         @Test func connectionIsCheckedEvenWithoutAPose() throws {
@@ -302,6 +336,34 @@ extension VitureIntegrationTests {
                 #expect(code == (stage == 2 ? -23 : 47))
             }
             #expect(sdk.trace == (stage == 2 ? 12456 : 123456))
+        }
+
+        @Test func callbackDetectsFrozenPoseAndRecoversWithStableTracking() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let device = try #require(sdk.library.createDevice(productID: 0x1104))
+            let tracker = try VitureTracker.start(library: sdk.library, device: device, productID: 0x1104,
+                                                  productName: "test", automaticallyPoll: false, clock: { clock.time },
+                                                  connectionCheck: { true }, poseMode: .callback, nativeToHost: { $0 })
+            defer { stop(tracker) }
+            let status = sdk.symbol("test_native_status", as: (@convention(c) (Int32) -> Void).self)
+            let pose = sdk.symbol("test_emit_pose", as: (@convention(c) (Double) -> Void).self)
+            let imu = sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)
+            status(4)
+            for _ in 0..<90 {
+                clock.time += 1.0 / 120
+                imu(1, clock.time)
+                pose(clock.time)
+                tracker.poll()
+            }
+            #expect(!tracker.hasUsablePose)
+            #expect(tracker.shouldRestart)
+            status(2)
+            clock.time += 1.0 / 120
+            pose(clock.time)
+            tracker.poll()
+            #expect(tracker.hasUsablePose)
+            #expect(!tracker.shouldRestart)
         }
 
         @Test func frozenUnstablePoseTriggersRestartDuringMotion() throws {

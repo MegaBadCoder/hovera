@@ -30,6 +30,7 @@ final class RotationalCompositor {
 
     private struct Uniforms {
         var sceneFromDisplay: simd_float3x3
+        var sceneFromDisplayBottom: simd_float3x3
         var displayTangents: SIMD2<Float>
         var sceneTangents: SIMD2<Float>
     }
@@ -90,6 +91,7 @@ final class RotationalCompositor {
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.encoder }
         var uniforms = Uniforms(sceneFromDisplay: warp.sceneFromDisplay,
+                                sceneFromDisplayBottom: warp.sceneFromDisplayBottom,
                                 displayTangents: warp.displayTangents, sceneTangents: warp.sceneTangents)
         encoder.label = "Rotational reprojection"
         encoder.setRenderPipelineState(pipeline)
@@ -104,7 +106,7 @@ final class RotationalCompositor {
     using namespace metal;
 
     struct ReprojectionVertex { float4 position [[position]]; float2 uv; };
-    struct ReprojectionUniforms { float3x3 sceneFromDisplay; float2 displayTangents; float2 sceneTangents; };
+    struct ReprojectionUniforms { float3x3 sceneFromDisplay; float3x3 sceneFromDisplayBottom; float2 displayTangents; float2 sceneTangents; };
 
     vertex ReprojectionVertex reprojectionVertex(uint vertexID [[vertex_id]]) {
         const float2 corners[3] = { float2(-1, -1), float2(3, -1), float2(-1, 3) };
@@ -115,8 +117,9 @@ final class RotationalCompositor {
     fragment float4 reprojectionFragment(ReprojectionVertex in [[stage_in]],
                                          constant ReprojectionUniforms &u [[buffer(0)]],
                                          texture2d<float> scene [[texture(0)]]) {
-        float3 ray = u.sceneFromDisplay * float3((2 * in.uv.x - 1) * u.displayTangents.x,
-                                                (1 - 2 * in.uv.y) * u.displayTangents.y, -1);
+        float3 inputRay = float3((2 * in.uv.x - 1) * u.displayTangents.x,
+                                (1 - 2 * in.uv.y) * u.displayTangents.y, -1);
+        float3 ray = mix(u.sceneFromDisplay * inputRay, u.sceneFromDisplayBottom * inputRay, clamp(in.uv.y, 0.0f, 1.0f));
         if (ray.z >= -0.000001) { return float4(0, 0, 0, 1); }
         float2 projected = ray.xy / -ray.z / u.sceneTangents;
         float2 uv = float2(projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);

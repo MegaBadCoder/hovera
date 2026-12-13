@@ -126,6 +126,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var calibrationStarted: Date?
 
     private var wallModeItem: NSMenuItem?
+    private var restToleranceValueLabel: NSTextField?
+    private var scanoutCompensationEnabled = true
+    private var scanoutBottomToTop = false
     private var fovSlider: NSSlider?
     private var fovValueLabel: NSTextField?
     private var verticalFOVSave: DispatchWorkItem?
@@ -467,8 +470,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard VitureUSB.connectedDevices().contains(where: { $0.productID == 0x1104 }) else { return }
         vitureStarting = true
         let generation = vitureGeneration
+        let poseMode = savedViturePoseMode()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Result { try VitureTracker.start() }
+            let result = Result { try VitureTracker.start(poseMode: poseMode) }
             DispatchQueue.main.async {
                 guard let self else {
                     if case .success(let tracker) = result { tracker?.stop() }
@@ -487,6 +491,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.didAlignSceneOnStart = false
                     log(String(format: "VITURE: трекер запущен (%@, product id 0x%04X)",
                                tracker.productName ?? "модель неизвестна", tracker.productID))
+                    log("VITURE: источник позы \(tracker.poseMode.rawValue)")
                     self.installViturePose()
                 case .success(nil):
                     self.vitureRetryAt = CACurrentMediaTime() + 1
@@ -670,12 +675,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log("screen text mode: \(renderer.screenTextMode.rawValue)")
         restoreViewCalibration(renderer, family: connectedGlassesFamily)
         renderer.verticalFOV = savedVerticalFOV()
+        log(String(format: "display projection: vertical FOV %.6f°", renderer.verticalFOV))
         renderer.slots = slots
         renderer.stabilizer.level = savedStabilization()
         renderer.worldLockedPresentation = savedWorldLockedPresentation()
         renderer.worldLockSmoothing = savedWorldLockSmoothing()
+        renderer.adaptiveVSync = savedAdaptiveVSync()
+        renderer.restSmoothing = savedRestSmoothing()
+        renderer.restStrength = savedRestStrength()
+        renderer.restTolerance = savedRestTolerance()
+        renderer.scanoutEnabled = scanoutCompensationEnabled
+        renderer.scanoutBottomToTop = scanoutBottomToTop
+        renderer.showsRestIndicator = savedRestIndicator()
         log("rotational world lock: \(renderer.worldLockedPresentation ? "on" : "off")")
-        log("world lock light smoothing: \(renderer.worldLockSmoothing ? "on" : "off")")
+        let usesIMUPrediction = ReprojectionPoseSource.usesIMUPrediction(for: connectedGlassesFamily)
+        log("world lock prediction source: \(usesIMUPrediction ? "gyro" : "pose derivative")")
+        log("world lock light smoothing: \(renderer.worldLockSmoothing && !usesIMUPrediction ? "on" : "off")")
+        log("adaptive vsync: \(renderer.adaptiveVSync ? "on" : "off")")
+        log("world lock rest smoothing: \(renderer.restSmoothing && !renderer.adaptiveVSync ? "on" : "off") · strength \(renderer.restStrength.rawValue) · tolerance \(renderer.restTolerance) · indicator \(renderer.showsRestIndicator)")
         if let savedPrediction = UserDefaults.standard.object(forKey: "predictionMs") as? Double {
             renderer.headPipeline.predictionSeconds = savedPrediction / 1000
             renderer.headPipeline.predictionBias = savedPrediction / 1000 - HeadPipeline.defaultPredictionSeconds
@@ -1038,10 +1055,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let source = scene.swapSource
         let point = CGEvent(source: nil)?.location
         let cursorScreen = point.flatMap { screenIndex(at: $0) }
-        guard scene.selectSwapTarget(target) else {
-            NSSound(named: "Tink")?.play()
-            return
-        }
+        guard scene.selectSwapTarget(target) else { return }
         let cursorUV: SIMD2<Double>? = point.flatMap { point in
             guard let cursorScreen else { return nil }
             let rect = bounds(of: cursorScreen)
@@ -1056,7 +1070,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             mouseTap?.noteCursorMoved(to: restored)
         }
         updatePointerTargets(head: head)
-        NSSound(named: "Tink")?.play()
         log("swapped screens \((source ?? target) + 1) and \(target + 1)")
     }
 
@@ -2057,6 +2070,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.object(forKey: "vitureExtrapolation") as? Bool ?? true
     }
 
+    private func savedViturePoseMode() -> ViturePoseMode {
+        UserDefaults.standard.string(forKey: "viturePoseMode").flatMap(ViturePoseMode.init(rawValue:)) ?? .callback
+    }
+
+    @objc private func toggleVitureCallbackPose(_ sender: NSMenuItem) {
+        let mode: ViturePoseMode = savedViturePoseMode() == .callback ? .polling : .callback
+        UserDefaults.standard.set(mode.rawValue, forKey: "viturePoseMode")
+        sender.state = mode == .callback ? .on : .off
+        vitureGeneration += 1
+        if let viture { stopVitureTracking(viture) }
+        log("VITURE: выбран источник позы \(mode.rawValue), перезапускаю трекер")
+    }
+
     @objc private func toggleVitureSixDof(_ sender: NSMenuItem) {
         let enabled = !UserDefaults.standard.bool(forKey: "vitureSixDofPosition")
         UserDefaults.standard.set(enabled, forKey: "vitureSixDofPosition")
@@ -2333,6 +2359,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.object(forKey: "worldLockSmoothing") as? Bool ?? true
     }
 
+    private func savedAdaptiveVSync() -> Bool {
+        UserDefaults.standard.object(forKey: "adaptiveVSync") as? Bool ?? false
+    }
+
+    @objc private func toggleAdaptiveVSync(_ sender: NSMenuItem) {
+        let enabled = !savedAdaptiveVSync()
+        UserDefaults.standard.set(enabled, forKey: "adaptiveVSync")
+        renderer?.adaptiveVSync = enabled
+        sender.state = enabled ? .on : .off
+        log("adaptive vsync: \(enabled ? "on" : "off")")
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            statusItem?.menu = buildMenu()
+        }
+    }
+
+    private func savedRestSmoothing() -> Bool {
+        UserDefaults.standard.object(forKey: "restSmoothing") as? Bool ?? true
+    }
+
+    @objc private func toggleScanoutCompensation(_ sender: NSMenuItem) {
+        scanoutCompensationEnabled.toggle()
+        renderer?.scanoutEnabled = scanoutCompensationEnabled
+        sender.state = scanoutCompensationEnabled ? .on : .off
+        log("scanout compensation: \(scanoutCompensationEnabled ? "on" : "off")")
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            statusItem?.menu = buildMenu()
+        }
+    }
+
+    @objc private func toggleScanoutDirection(_ sender: NSMenuItem) {
+        scanoutBottomToTop.toggle()
+        renderer?.scanoutBottomToTop = scanoutBottomToTop
+        sender.state = scanoutBottomToTop ? .on : .off
+        log("scanout direction: \(scanoutBottomToTop ? "bottom-to-top" : "top-to-bottom")")
+    }
+
+    private func savedRestStrength() -> RestStabilizationStrength {
+        UserDefaults.standard.string(forKey: "restStrength").flatMap(RestStabilizationStrength.init(rawValue:)) ?? .light
+    }
+
+    private func savedRestTolerance() -> Double {
+        let value = UserDefaults.standard.object(forKey: "restTolerance") as? Double ?? 1
+        return value.isFinite ? min(RestPoseStabilizer.toleranceRange.upperBound, max(RestPoseStabilizer.toleranceRange.lowerBound, value)) : 1
+    }
+
+    @objc private func restToleranceChanged(_ sender: NSSlider) {
+        let value = min(RestPoseStabilizer.toleranceRange.upperBound, max(RestPoseStabilizer.toleranceRange.lowerBound, (sender.doubleValue * 4).rounded() / 4))
+        sender.doubleValue = value
+        restToleranceValueLabel?.stringValue = String(format: "×%.2f", value)
+        guard value != savedRestTolerance() else { return }
+        UserDefaults.standard.set(value, forKey: "restTolerance")
+        renderer?.restTolerance = value
+        log(String(format: "world lock rest tolerance: ×%.2f", value))
+    }
+
+    private func savedRestIndicator() -> Bool {
+        UserDefaults.standard.object(forKey: "showsRestIndicator") as? Bool ?? true
+    }
+
+    @objc private func toggleRestIndicator(_ sender: NSMenuItem) {
+        let enabled = !savedRestIndicator()
+        UserDefaults.standard.set(enabled, forKey: "showsRestIndicator")
+        renderer?.showsRestIndicator = enabled
+        sender.state = enabled ? .on : .off
+        log("world lock rest indicator: \(enabled)")
+    }
+
     @objc private func toggleWorldLockSmoothing(_ sender: NSMenuItem) {
         let enabled = !savedWorldLockSmoothing()
         UserDefaults.standard.set(enabled, forKey: "worldLockSmoothing")
@@ -2369,10 +2464,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func chooseStabilization(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let level = StabilizationLevel(rawValue: raw) else { return }
-        UserDefaults.standard.set(level.rawValue, forKey: "stabilization")
-        renderer?.stabilizer.level = level
+        if savedWorldLockedPresentation() {
+            let enabled = level != .off
+            UserDefaults.standard.set(enabled, forKey: "restSmoothing")
+            renderer?.restSmoothing = enabled
+            if enabled {
+                let strength: RestStabilizationStrength
+                switch level {
+                case .off, .weak: strength = .light
+                case .medium: strength = .medium
+                case .strong: strength = .strong
+                }
+                UserDefaults.standard.set(strength.rawValue, forKey: "restStrength")
+                UserDefaults.standard.set(false, forKey: "adaptiveVSync")
+                renderer?.restStrength = strength
+                renderer?.adaptiveVSync = false
+            }
+            log("world lock rest stabilization: \(raw)")
+        } else {
+            UserDefaults.standard.set(level.rawValue, forKey: "stabilization")
+            renderer?.stabilizer.level = level
+            log("stabilization \(raw)")
+        }
         sender.menu?.items.forEach { $0.state = ($0.representedObject as? String) == raw ? .on : .off }
-        log("stabilization \(raw)")
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            statusItem?.menu = buildMenu()
+        }
+    }
+
+    private func pictureStabilizationLevel() -> StabilizationLevel {
+        guard savedWorldLockedPresentation() else { return savedStabilization() }
+        guard savedRestSmoothing() && !savedAdaptiveVSync() else { return .off }
+        switch savedRestStrength() {
+        case .light: return .weak
+        case .medium: return .medium
+        case .strong: return .strong
+        }
+    }
+
+    private func pictureStabilizationMenu() -> NSMenuItem {
+        let stabilization = NSMenuItem(title: t(.menuStabilization), action: nil, keyEquivalent: "")
+        let hint = t(savedWorldLockedPresentation() ? .pictureStabilizationAnchoredHint : .pictureStabilizationUnanchoredHint)
+        stabilization.toolTip = hint
+        let levels = NSMenu()
+        levels.autoenablesItems = false
+        for (level, title) in [(StabilizationLevel.off, t(.menuStabilizationOff)), (.weak, t(.menuStabilizationWeak)),
+                               (.medium, t(.menuStabilizationMedium)), (.strong, t(.menuStabilizationStrong))] {
+            let item = menuItem(title, #selector(chooseStabilization(_:)))
+            item.representedObject = level.rawValue
+            item.state = level == pictureStabilizationLevel() ? .on : .off
+            item.toolTip = hint
+            levels.addItem(item)
+        }
+        stabilization.submenu = levels
+        return stabilization
     }
 
     @objc private func toggleGrid() {
@@ -2427,7 +2573,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(renderer.verticalFOV, forKey: "verticalFOV")
     }
     private func savedVerticalFOV() -> Double {
-        UserDefaults.standard.object(forKey: "verticalFOV") as? Double ?? Renderer.defaultVerticalFOV
+        let stored = UserDefaults.standard.object(forKey: "verticalFOV")
+        let value = stored as? Double ?? (stored as? String).flatMap(Double.init)
+        guard let value, Renderer.verticalFOVRange.contains(value) else { return Renderer.defaultVerticalFOV }
+        return value
     }
     private func showVerticalFOV(_ value: Double) {
         fovSlider?.doubleValue = value
@@ -2505,7 +2654,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
     }
 
-    private func buildMenu() -> NSMenu {
+    func buildMenu() -> NSMenu {
+        statusLine.menu?.removeItem(statusLine)
+        mouseTapLine.menu?.removeItem(mouseTapLine)
         rayNeoMenuItems = []
         vitureMenuItems = []
         calibrationMenuItems = []
@@ -2677,6 +2828,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func vitureMenu() -> NSMenuItem {
         submenu(t(.menuViture)) { viture in
+            let callbackPose = menuItem(t(.menuVitureCallbackPose), #selector(toggleVitureCallbackPose(_:)))
+            callbackPose.state = savedViturePoseMode() == .callback ? .on : .off
+            viture.addItem(callbackPose)
             let autoTint = menuItem(t(.menuVitureAutoTint), #selector(toggleAutomaticLensTint(_:)))
             autoTint.state = automaticLensTint ? .on : .off
             autoTintMenuItem = autoTint
@@ -2726,22 +2880,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             worldLock.state = savedWorldLockedPresentation() ? .on : .off
             worldLock.toolTip = t(.worldLockedPresentationHint)
             picture.addItem(worldLock)
+            picture.addItem(pictureStabilizationMenu())
             let lightSmoothing = menuItem(t(.menuWorldLockSmoothing), #selector(toggleWorldLockSmoothing(_:)))
-            lightSmoothing.state = savedWorldLockSmoothing() ? .on : .off
-            lightSmoothing.isEnabled = savedWorldLockedPresentation()
+            let usesIMUPrediction = ReprojectionPoseSource.usesIMUPrediction(for: menuFamily)
+            lightSmoothing.state = savedWorldLockSmoothing() && !usesIMUPrediction ? .on : .off
+            lightSmoothing.isEnabled = savedWorldLockedPresentation() && !usesIMUPrediction
             picture.addItem(lightSmoothing)
-            let stabilization = NSMenuItem(title: t(.menuStabilization), action: nil, keyEquivalent: "")
-            stabilization.isEnabled = !savedWorldLockedPresentation()
-            let levels = NSMenu()
-            for (level, title) in [(StabilizationLevel.off, t(.menuStabilizationOff)), (.weak, t(.menuStabilizationWeak)),
-                                   (.medium, t(.menuStabilizationMedium)), (.strong, t(.menuStabilizationStrong))] {
-                let item = menuItem(title, #selector(chooseStabilization(_:)))
-                item.representedObject = level.rawValue
-                item.state = level == savedStabilization() ? .on : .off
-                levels.addItem(item)
-            }
-            stabilization.submenu = levels
-            picture.addItem(stabilization)
+            let adaptiveVSync = menuItem(t(.menuAdaptiveVSync), #selector(toggleAdaptiveVSync(_:)))
+            adaptiveVSync.state = savedAdaptiveVSync() ? .on : .off
+            adaptiveVSync.isEnabled = savedWorldLockedPresentation()
+            adaptiveVSync.toolTip = t(.adaptiveVSyncHint)
+            picture.addItem(adaptiveVSync)
+            let scanout = menuItem(t(.menuScanoutCompensation), #selector(toggleScanoutCompensation(_:)))
+            scanout.state = scanoutCompensationEnabled ? .on : .off
+            scanout.isEnabled = savedWorldLockedPresentation()
+            scanout.toolTip = t(.scanoutCompensationHint)
+            picture.addItem(scanout)
+            let scanoutDirection = menuItem(t(.menuScanoutBottomToTop), #selector(toggleScanoutDirection(_:)))
+            scanoutDirection.state = scanoutBottomToTop ? .on : .off
+            scanoutDirection.isEnabled = savedWorldLockedPresentation() && scanoutCompensationEnabled
+            picture.addItem(scanoutDirection)
+            picture.addItem(restToleranceControl())
+            let restIndicator = menuItem(t(.menuRestIndicator), #selector(toggleRestIndicator(_:)))
+            restIndicator.state = savedRestIndicator() ? .on : .off
+            picture.addItem(restIndicator)
             picture.addItem(.separator())
             picture.addItem(menuItem(t(.menuHorizonGrid), #selector(toggleGrid)))
             picture.addItem(manualCalibrationMenuItem())
@@ -2810,6 +2972,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
+    private func restToleranceControl() -> NSMenuItem {
+        let value = NSTextField(labelWithString: String(format: "×%.2f", savedRestTolerance()))
+        value.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        value.alignment = .right
+        value.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        let title = NSTextField(labelWithString: t(.menuRestTolerance))
+        title.font = .menuFont(ofSize: 0)
+        let slider = NSSlider(value: savedRestTolerance(), minValue: RestPoseStabilizer.toleranceRange.lowerBound,
+                              maxValue: RestPoseStabilizer.toleranceRange.upperBound,
+                              target: self, action: #selector(restToleranceChanged(_:)))
+        slider.isContinuous = true
+        slider.controlSize = .small
+        slider.altIncrementValue = 0.25
+        slider.setAccessibilityLabel(t(.menuRestTolerance))
+        slider.toolTip = t(.restToleranceHint)
+        slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let stack = NSStackView(views: [title, slider, value])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 2, left: 14, bottom: 2, right: 14)
+        stack.frame = NSRect(x: 0, y: 0, width: 340, height: 28)
+        restToleranceValueLabel = value
+        let item = NSMenuItem()
+        item.view = stack
+        return item
+    }
+
     private func fovControl() -> NSMenuItem {
         let saved = savedVerticalFOV()
         let container = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 26))
@@ -2851,13 +3041,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
+    private func logFrameTiming(_ kind: String, _ timing: FrameTimeline.Summary) {
+        func milliseconds(_ value: Double?) -> String {
+            value.map { String(format: "%.3f", $0) } ?? "n/a"
+        }
+        log("GPU \(kind) window=240 frames=\(timing.frames) cpuP95=\(milliseconds(timing.cpuMillisecondsP95))ms queueP95=\(milliseconds(timing.gpuQueueMillisecondsP95))ms executionP95=\(milliseconds(timing.gpuMillisecondsP95))ms presentWaitP95=\(milliseconds(timing.presentWaitMillisecondsP95))ms poseAgeP95=\(milliseconds(timing.sourceAgeMillisecondsP95))ms")
+    }
+
     private func refreshStatus() {
         statusTicks += 1
+        if let viture, viture.poseMode == .callback {
+            let counts = viture.takeCallbackCounts()
+            log("VITURE callback: received=\(counts.received) processed=\(counts.processed) rejected=\(counts.rejected)")
+        }
         if let state = renderer?.independentReprojection?.snapshot {
             log(String(format: "ATW presented=%d submitted=%d reused=%d dropped=%d errors=%d age=%.1fms maxAge=%.1fms maxGap=%.1fms",
                        state.presented, state.submitted, state.reused, state.dropped, state.failed,
                        state.frameAge * 1000, state.maximumFrameAge * 1000, state.maximumPresentGap * 1000))
+            let sampleToPresent = state.presented > 0
+                ? String(format: "%.2fms", (state.lastPresentedTime - state.sampleTime) * 1000) : "n/a"
+            log(String(format: "ATW adaptive=%@ vsync=%@ switches=%d targetLead=%.2fms sampleToPresent=%@ presentedSync=%@ horizon=%.2fms timeResidual=%.2fms",
+                       state.adaptiveVSync ? "on" : "off", state.displaySyncEnabled ? "on" : "off",
+                       state.syncSwitches, (state.poseTargetTime - state.sampleTime) * 1000, sampleToPresent,
+                       state.presentedDisplaySyncEnabled ? "on" : "off", state.horizon * 1000,
+                       (state.lastPresentedTime - state.poseTargetTime) * 1000))
+            if let pacing = state.pacing {
+                let latency = pacing.latencyPeriods.map { String(format: "%.2f", $0) } ?? "n/a"
+                log("ATW pacing skips=\(pacing.skipped) latencyPeriods=\(latency) streak=\(pacing.overStreak) pending=\(pacing.drainRequested) motionEligible=\(pacing.motionEligible)")
+            }
+            log(String(format: "SCANOUT span=%.3fms referenceTarget=%.6f lastRowTarget=%.6f referenceResidual=%.3fms angle=%.5fdeg direction=%@",
+                       state.scanoutDuration * 1000, state.poseTargetTime, state.scanoutEndTargetTime,
+                       (state.lastPresentedTime - state.poseTargetTime) * 1000, state.scanoutAngle * 180 / .pi,
+                       state.scanoutBottomToTop ? "bottom-to-top" : "top-to-bottom"))
             if let error = state.error { log("ATW error: \(error)") }
+        }
+        if let renderer {
+            let warp = renderer.independentReprojection?.timings ?? renderer.warpTimings
+            logFrameTiming("warp", warp.summary(synchronized: renderer.displaySyncEnabled))
+            logFrameTiming("scene", renderer.sceneTimings.summary(synchronized: nil))
+            let position = renderer.currentHeadOffset
+            log(String(format: "ATW appliedPosition=%.4f,%.4f,%.4fm", position.x, position.y, position.z))
         }
         syncMenuFamily()
         syncCameraCentering()
@@ -2875,6 +3098,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             log(String(format: "DIAG поправка предсказания %+.1f мс", renderer.headPipeline.predictionBias * 1000))
         }
         if let renderer, renderer.worldLockedPresentation {
+            if renderer.restSmoothing || renderer.adaptiveVSync {
+                log(String(format: "DIAG покой %@ · сила %@ · порог ×%.2f · поправка %.4f°",
+                           renderer.restPhase.rawValue, renderer.restStrength.rawValue, renderer.restTolerance,
+                           renderer.restCorrection * 180 / .pi))
+            }
             log(String(format: "DIAG закрепление поворотов %@ · поздняя поправка %.3f°",
                        renderer.lastReprojectionApplied ? "активно" : "без перепроекции", renderer.lastReprojectionAngle * 180 / .pi))
         }
