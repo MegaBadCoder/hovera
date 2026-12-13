@@ -1,6 +1,28 @@
 import Foundation
+import RayDeskCore
 import simd
 import VitureSDK
+
+struct VitureHorizon {
+    private var previousTime: Double?
+    private var stillSince: Double?
+    private(set) var correction = 0.0
+
+    mutating func observe(head: simd_quatd, acceleration: SIMD3<Double>?, speed: Double, at time: Double) {
+        let dt = previousTime.map { time - $0 } ?? 0
+        previousTime = time
+        guard dt > 0, dt < 0.1, speed < 0.15, let acceleration,
+              abs(length(acceleration) - 9.81) < 0.25, hypot(acceleration.x, acceleration.y) > 6 else {
+            stillSince = nil
+            return
+        }
+        let delta = remainder(atan2(acceleration.x, acceleration.y) - head.sideTilt, 2 * .pi)
+        guard abs(delta) < 4 * .pi / 180 else { stillSince = nil; return }
+        if stillSince == nil { stillSince = time }
+        guard time - (stillSince ?? time) >= 0.2 else { return }
+        correction += (delta - correction) * (1 - exp(-dt / 0.85))
+    }
+}
 
 /// Трекер VITURE: держит дескриптор SDK, отдаёт позу и переносит опору.
 final class VitureTracker {
@@ -89,6 +111,7 @@ final class VitureTracker {
     private var predictFailures = 0
     private var driftMeter = PoseDriftMeter()
     private var fusion = VitureOrientationFusion()
+    private var horizonLevel = VitureHorizon()
     /// С какого момента голова стоит по гироскопу: нужно для обучения нуля в темноте.
     private var gyroStillSince: Double?
     private var previousForRate: (time: Double, orientation: simd_quatd)?
@@ -277,19 +300,23 @@ final class VitureTracker {
     /// - Parameter predictTime: на сколько вперёд предсказать позу, секунды.
     /// - Returns: поза либо `nil`, если SDK её не отдал.
     func pose(predictTime: Double = 0) -> ViturePose? {
-        poseSample(predictTime: predictTime)?.pose
+        poseSample(predictTime: predictTime, levelHorizon: false)?.pose
     }
 
-    func poseSample(predictTime: Double = 0, extrapolate: Bool = true)
+    var horizonCorrection: Double { lock.withLock { horizonLevel.correction } }
+
+    func poseSample(predictTime: Double = 0, extrapolate: Bool = true, levelHorizon: Bool = true)
         -> (pose: ViturePose, predictionHorizon: Double, sampleTime: Double, maximumPredictionHorizon: Double, angularVelocity: SIMD3<Double>?)? {
         lock.lock()
         defer { lock.unlock() }
-        guard !stopped, let lastPose else { return nil }
+        guard !stopped, var lastPose else { return nil }
+        let level = simd_quatd(angle: levelHorizon ? horizonLevel.correction : 0, axis: SIMD3(0, 0, 1))
+        lastPose.orientation = lastPose.orientation * level
         let now = clock()
         guard usesExtrapolation, predictTime.isFinite, predictTime >= 0, let gyro = freshGyro(at: now) else { return (lastPose, 0, lastOutputTime, 0, nil) }
         let maximumHorizon = usesFusion ? min(0.05, max(0, fusion.remainingPredictionTime(at: now))) : 0.05
         let horizon = min(maximumHorizon, max(0, now - lastOutputTime) + predictTime)
-        let rate = gyro - fusion.gyroBias
+        let rate = level.inverse.act(gyro - fusion.gyroBias)
         if !extrapolate { return (lastPose, horizon, lastOutputTime, maximumHorizon, rate) }
         return (lastPose.extrapolated(by: horizon, rate: rate), horizon, lastOutputTime + horizon, maximumHorizon, rate)
     }
@@ -394,6 +421,9 @@ final class VitureTracker {
                 : "VITURE: положение 6DoF восстановлено без скачка сцены"
         }
         if useFusion, let fused { result.orientation = fused }
+        let gravity = result.isStable && gyro != nil && now - imuArrivalTime < 0.02
+            ? imuSample.map { VitureIMU.bodyAcceleration($0.acceleration) } : nil
+        horizonLevel.observe(head: result.orientation, acceleration: gravity, speed: speed, at: now)
         if useFusion && pose?.isStable != true && fused != nil && gyro != nil { lastOutputTime = now }
         else if pose != nil { lastOutputTime = poseTime }
         if let previous = previousForRate {
@@ -401,19 +431,13 @@ final class VitureTracker {
             if dt > 1e-6, dt < 0.5 {
                 let delta = 2 * acos(min(1, abs(simd_dot(result.orientation.vector, previous.orientation.vector))))
                 let yawPitch = result.orientation.yawPitch
-                let roll = Self.roll(of: result.orientation)
+                let roll = result.orientation.sideTilt
                 driftMeter.add(time: now, yaw: yawPitch.yaw * 180 / .pi, pitch: yawPitch.pitch * 180 / .pi,
                                roll: roll * 180 / .pi, angularSpeed: delta / dt)
             }
         }
         previousForRate = (now, result.orientation)
         lastPose = result
-    }
-
-    /// Крен ориентации в радианах.
-    private static func roll(of orientation: simd_quatd) -> Double {
-        atan2(2 * (orientation.real * orientation.imag.z + orientation.imag.x * orientation.imag.y),
-              1 - 2 * (orientation.imag.y * orientation.imag.y + orientation.imag.z * orientation.imag.z))
     }
 
     /// Увод мира на неподвижной голове, градусы в минуту по осям; `nil`, пока окно не набрано.
@@ -495,6 +519,7 @@ final class VitureTracker {
                 previousForRate = nil
                 driftMeter = PoseDriftMeter()
                 positionGuard = ViturePositionGuard()
+                horizonLevel = VitureHorizon()
                 if poseMode == .callback {
                     pendingCallback = nil
                     callbackNotBefore = clock()

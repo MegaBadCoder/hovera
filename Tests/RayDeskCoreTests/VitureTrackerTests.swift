@@ -99,6 +99,36 @@ extension VitureIntegrationTests {
             #expect(length(try #require(tracker.pose()).position - SIMD3(0.12, 0, 0)) < 1e-5)
         }
 
+        @Test func manualCalibrationUsesGravityAtRestAndPreservesTheGyroFrame() throws {
+            let sdk = try TestVitureSDK()
+            let clock = TrackerClock()
+            let tracker = try start(sdk, clock)
+            defer { stop(tracker) }
+            tracker.usesFusion = false
+            tracker.usesExtrapolation = true
+            let rotation = sdk.symbol("test_pose_rotation", as: (@convention(c) (Float, Float) -> Void).self)
+            let emit = sdk.symbol("test_emit_tilt_imu", as: (@convention(c) (Float, Float, Float, Double) -> Void).self)
+            rotation(Float(cos(0.37)), Float(sin(0.37)))
+            let tilt = -1.5 * Double.pi / 180
+            for _ in 0..<480 {
+                clock.time += 1.0 / 120
+                emit(Float(-9.81 * sin(tilt)), Float(9.81 * cos(tilt)), 0, clock.time)
+                tracker.poll()
+            }
+            let still = try #require(tracker.poseSample(extrapolate: false))
+            #expect(abs(still.pose.orientation.sideTilt - tilt) < 0.001)
+            #expect(abs(still.pose.orientation.yawPitch.yaw - 0.74) < 1e-6)
+            for _ in 0..<120 {
+                clock.time += 1.0 / 120
+                emit(-0.5, 9.81, 2, clock.time)
+                tracker.poll()
+            }
+            let turning = try #require(tracker.poseSample(extrapolate: false))
+            #expect(abs(turning.pose.orientation.sideTilt - tilt) < 0.001)
+            let gyro = try #require(turning.angularVelocity)
+            #expect(length(turning.pose.orientation.act(gyro) - SIMD3(0, 2, 0)) < 1e-6)
+        }
+
         @Test func independentViturePoseReadsFreshCacheWithoutRenderingScene() throws {
             let sdk = try TestVitureSDK()
             let clock = TrackerClock()

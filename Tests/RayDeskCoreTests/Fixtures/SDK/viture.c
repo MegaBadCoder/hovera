@@ -73,6 +73,10 @@ void test_emit_imu(float rate, double time) {
     float values[6] = {0, 0, 9.81f, 0, 0, rate};
     if (imu_callback) imu_callback(values, time);
 }
+void test_emit_tilt_imu(float x, float z, float rate, double time) {
+    float values[6] = {x, 0, z, 0, 0, rate};
+    if (imu_callback) imu_callback(values, time);
+}
 void *xr_device_provider_create(int product) { trace = trace * 10 + 1; return malloc(1); }
 int xr_device_provider_initialize(void *h, const char *config, const char *cache) { if (config) snprintf(custom_config, sizeof(custom_config), "%s", config); trace = trace * 10 + 2; return failure == 2 ? -23 : 0; }
 int xr_device_provider_start(void *h) {

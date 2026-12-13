@@ -168,16 +168,17 @@ public final class SpatialScene {
     }
 
     /// Выстраивает все экраны в ряд по центру взгляда, как в `defaultLayout`, сохраняя
-    /// их количество и соотношение сторон, снимает поворот в плоскости. Отпускает захваченный экран.
-    public func gatherInFront(head: simd_quatd) {
+    /// их количество и соотношение сторон. Начало луча взгляда `origin` задано в метрах.
+    /// Сбрасывает индивидуальные повороты и отпускает захваченный экран.
+    public func gatherInFront(head: simd_quatd, origin: SIMD3<Double> = .zero) {
         let gaze = head.yawPitch
         let layout = SpatialScene.defaultLayout(count: screens.count, aspect: screens[0].aspect)
         for index in screens.indices {
-            screens[index].yaw = gaze.yaw + layout[index].yaw
-            screens[index].pitch = gaze.pitch
-            screens[index].distance = layout[index].distance
-            screens[index].width = layout[index].width
-            screens[index].roll = 0
+            var panel = layout[index]
+            panel.yaw += gaze.yaw
+            panel.pitch = gaze.pitch
+            panel.aspect = screens[index].aspect
+            screens[index] = translated(panel, by: origin)
         }
         grabbed = nil
     }
@@ -216,12 +217,28 @@ public final class SpatialScene {
         grabbed = nil
     }
 
-    /// Собирает соседние экраны вокруг `anchor`, сохраняя его позу и размеры.
+    /// Собирает соседние экраны вокруг `anchor`, сохраняя его размеры.
+    /// Если задано положение зрителя `gridOrigin` в метрах и центр сетки попадает
+    /// на выбранный экран, выравнивает его по сетке. В остальных случаях сохраняет позу.
     /// Выбранный экран становится средним; остальные сохраняют взаимный порядок
     /// вдоль его горизонтальной оси и стыкуются способом `join`. Захват отпускается.
     /// Зазор `margin` задаётся в метрах виртуального пространства, по умолчанию 0.
-    public func arrangeInArc(around anchor: Int, join: ScreenJoin, margin: Double = 0) {
+    public func arrangeInArc(around anchor: Int, join: ScreenJoin, margin: Double = 0,
+                             gridOrigin: SIMD3<Double>? = nil) {
         guard screens.indices.contains(anchor) else { return }
+        if let origin = gridOrigin,
+           screens[anchor].intersect(rayDirection: SIMD3(0, 0, -1), rayOrigin: origin) != nil {
+            let centered = gridPanel(screens[anchor], from: origin)
+            screens = screens.map { translated($0, by: -origin) }
+            screens[anchor] = centered
+            attachNeighbors(around: anchor, join: join, margin: margin)
+            screens = screens.map { translated($0, by: origin) }
+            return
+        }
+        attachNeighbors(around: anchor, join: join, margin: margin)
+    }
+
+    private func attachNeighbors(around anchor: Int, join: ScreenJoin, margin: Double) {
         let fixed = screens[anchor]
         var order = screens.indices.filter { $0 != anchor }.sorted {
             let lhs = dot(screens[$0].center - fixed.center, fixed.right)

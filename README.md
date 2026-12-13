@@ -80,7 +80,8 @@ All shortcuts are ⌃⌥ (Control + Option) + key and work from any app.
 - `Space` — pick the screen under your gaze, it immediately centres on your gaze, then press again to place it where you look: aim and pick, move your gaze, press again. `G` — grab / release a screen without moving it.
 - `⇧M` — move mode: `←` / `→` / `↑` / `↓` move the selected screen horizontally and vertically, `⇧↑` / `⇧↓` — closer and further.
 - `↑` / `↓` — closer / further; `=` / `-` — bigger / smaller; `⇧↑` / `⇧↓` — tilt the screen back / forward (5° steps, up to 60°).
-- `A` — arrange screens around the monitor you look at. Its position, orientation and size stay fixed; the others attach on either side, keeping their sizes. Choose the joining style in menu → Screen joining. Looking outside all screens leaves the layout unchanged.
+- `A` — arrange screens around the monitor you look at. If it covers the grid centre, it aligns with the grid axes. Otherwise it stays in place. All panels keep their sizes. Choose the joining style in the Screen joining menu.
+- Drag a panel within 3° of each axis to snap it to the unoccupied grid centre. Snapping uses your head position at the time of placement.
 - `⇧,` / `⇧.` — rotate the screen you look at counterclockwise / clockwise around its centre in 1° steps. The rectangle and its content rotate together; its centre and plane normal stay fixed.
 - `⇧G` — gather the screens in front of you. `⇧B` — blank the MacBook and keep the cursor off it; press again to restore it. `⇧P` — make the screen under your gaze primary, moving the menu bar, Dock and new windows into the glasses; press again to make the MacBook primary.
 - `⇧←` / `⇧→` — turn the screen under your gaze by 2°; a joined side monitor swings around the shared edge like on a real stand.

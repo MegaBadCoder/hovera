@@ -46,6 +46,42 @@ func positionGuardFollowsOrdinaryTurnAndLeanAfterSettling(rate: Double) {
     #expect(!guardrail.isHolding)
 }
 
+@Test(arguments: [120.0, 1000.0])
+func sixDofLeanSurvivesRepeatedTurnsWithoutStopping(rate: Double) {
+    var guardrail = readyPositionGuard()
+    let reference = yawPitchQuat(yaw: 0, pitch: 0)
+    var largestError = 0.0
+    var held = 0
+    for index in 1...Int(4 * rate) {
+        let t = Double(index) / rate
+        let head = yawPitchQuat(yaw: 0.72 * sin(3 * t), pitch: -0.1 * sin(t))
+        let lean = SIMD3(0.12 * sin(2 * t), 0.04 * sin(t), 0.21 * sin(1.25 * t))
+        let raw = lean + eyeArcOffset(head: head, reference: reference)
+        let shown = guardrail.update(raw, stable: true, at: t + 1, head: head, angularSpeed: abs(2.16 * cos(3 * t)))
+        largestError = max(largestError, length(raw - shown))
+        if guardrail.isHolding { held += 1 }
+    }
+    #expect(held == 0)
+    #expect(largestError < 0.001)
+}
+
+@Test func sixDofLeanResumesDuringTheTurnAfterATeleport() {
+    var guardrail = readyPositionGuard()
+    let initial = yawPitchQuat(yaw: 0, pitch: 0)
+    _ = guardrail.update(.zero, stable: true, at: 1.01, head: initial)
+    var last = SIMD3<Double>.zero
+    for index in 1...120 {
+        let t = Double(index) / 120
+        let head = yawPitchQuat(yaw: t, pitch: 0)
+        let arc = eyeArcOffset(head: head, reference: initial)
+        let raw = arc + SIMD3(0.7, 0, 0.20 * max(0, t - 0.3))
+        last = guardrail.update(raw, stable: true, at: t + 1.01, head: head, angularSpeed: 1) - arc
+    }
+    #expect(!guardrail.isHolding)
+    #expect(abs(last.x) < 0.005)
+    #expect(abs(last.z - 0.14) < 0.005)
+}
+
 @Test func positionGuardRejectsStableSDKRunawayAndRecoversWithoutJump() {
     var guardrail = readyPositionGuard()
     var held = SIMD3<Double>.zero

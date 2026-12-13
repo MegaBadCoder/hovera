@@ -616,8 +616,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let yawPitch = pose.orientation.yawPitch
-        let roll = atan2(2 * (pose.orientation.real * pose.orientation.imag.z + pose.orientation.imag.x * pose.orientation.imag.y),
-                         1 - 2 * (pose.orientation.imag.y * pose.orientation.imag.y + pose.orientation.imag.z * pose.orientation.imag.z))
+        let roll = pose.orientation.sideTilt
+        if let renderer {
+            log(String(format: "VITURE horizon: correction=%+.3f° manual=%+.3f° displayedRoll=%+.3f°",
+                       viture.horizonCorrection * 180 / .pi, renderer.calibration.roll * 180 / .pi,
+                       renderer.currentHead.sideTilt * 180 / .pi))
+        }
         log(String(format: "VITURE pose: yaw %+.1f° pitch %+.1f° roll %+.1f° · позиция %+.2f %+.2f %+.2f м · %@ · в рендере %@ · ошибок чтения позы %d",
                    yawPitch.yaw * 180 / .pi, yawPitch.pitch * 180 / .pi, roll * 180 / .pi,
                    pose.position.x, pose.position.y, pose.position.z,
@@ -2175,7 +2179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func arrangeInArc() {
         guard renderer != nil, let anchor = gazedScreen else { NSSound.beep(); return }
-        scene.arrangeInArc(around: anchor, join: savedJoin(), margin: screenSnapMargin)
+        scene.arrangeInArc(around: anchor, join: savedJoin(), margin: screenSnapMargin, gridOrigin: headOrigin)
         saveScene()
         arrangeDisplays()
         log("screens arranged around screen \(anchor + 1)")
@@ -2299,7 +2303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func gatherScreens() {
         guard let renderer else { return }
-        scene.gatherInFront(head: renderer.currentHead)
+        scene.gatherInFront(head: renderer.currentHead, origin: headOrigin)
         saveScene()
         arrangeDisplays()
     }
@@ -3336,7 +3340,8 @@ extension AppDelegate: MouseTapDelegate {
 
     func snapped(_ pose: ScreenPose, screen: Int) -> ScreenPose {
         let result = RayDeskCore.snapped(pose, index: screen, among: scene.screens, threshold: 3 * .pi / 180,
-                                         join: savedJoin(), margin: screenSnapMargin, enabled: screenSnapEnabled)
+                                         join: savedJoin(), margin: screenSnapMargin, enabled: screenSnapEnabled,
+                                         gridOrigin: headOrigin)
         if result.neighbor != snapNeighbor {
             snapNeighbor = result.neighbor
             renderer?.snappedNeighbor = result.neighbor

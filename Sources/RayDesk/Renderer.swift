@@ -7,6 +7,16 @@ enum ScreenTextMode: String, CaseIterable {
     case original, soft, softDimmed
 }
 
+struct SceneView {
+    let horizon: simd_float4x4
+    let panels: simd_float4x4
+
+    init(head: simd_quatd, offset: SIMD3<Double>) {
+        horizon = simd_float4x4(simd_quatf(vector: SIMD4<Float>(head.inverse.vector)))
+        panels = horizon * .translation(SIMD3<Float>(-offset))
+    }
+}
+
 final class Renderer: NSObject, MTKViewDelegate {
     let sceneTimings = FrameTimeline(capacity: 240)
     let warpTimings = FrameTimeline(capacity: 240)
@@ -443,15 +453,13 @@ final class Renderer: NSObject, MTKViewDelegate {
                                                scanout: scanoutEnabled, source: independentSource,
                                                calibration: calibration) ?? head
         }
-        let rotationOnly = simd_float4x4(simd_quatf(vector: SIMD4<Float>(sceneHead.inverse.vector)))
-        let offset = currentHeadOffset
-        let viewMatrix = rotationOnly * .translation(SIMD3(Float(-offset.x), Float(-offset.y), Float(-offset.z)))
+        let sceneView = SceneView(head: sceneHead, offset: currentHeadOffset)
 
         let skyAmount = Float(meditation.eased)
         if skyAmount > 0, let nebulaMap {
             let breathing = Float(Breathing.openness(at: now - meditationStart))
             var sky = SkyUniforms(
-                inverseViewProjection: (projection * rotationOnly).inverse,
+                inverseViewProjection: (projection * sceneView.horizon).inverse,
                 params: SIMD4(Float(now - skyClockStart), skyAmount, breathing, Float(breathingVisibility))
             )
             encoder.setRenderPipelineState(skyPipeline)
@@ -475,7 +483,7 @@ final class Renderer: NSObject, MTKViewDelegate {
             let moving = selectedForSwap || scene.grabbed == i || draggingScreen == i || snappedNeighbor == i
             let borderAlpha: Float = moving ? 1.0 : (!showsScreenBorders ? 0 : (cursorScreen == i ? 0.6 : 0.25))
             var uniforms = Uniforms(
-                mvp: projection * viewMatrix * model,
+                mvp: projection * sceneView.panels * model,
                 border: SIMD4((selectedForSwap ? 10 : 3) / Float(texture.width), (selectedForSwap ? 10 : 3) / Float(texture.height), borderAlpha, screenOpacity),
                 textStyle: SIMD4(screenTextMode == .original ? 0 : 1, screenTextMode == .softDimmed ? 1 : 0, 0, 0)
             )
@@ -487,7 +495,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if skyAmount == 0, showsGrid {
             encoder.setRenderPipelineState(gridPipeline)
             if showsGrid {
-                var gridUniforms = Uniforms(mvp: projection * viewMatrix, border: SIMD4(0.15, 0.75, 0.3, 1))
+                var gridUniforms = Uniforms(mvp: projection * sceneView.horizon, border: SIMD4(0.15, 0.75, 0.3, 1))
                 encoder.setVertexBuffer(gridVertices, offset: 0, index: 1)
                 encoder.setVertexBytes(&gridUniforms, length: MemoryLayout<Uniforms>.stride, index: 0)
                 encoder.setFragmentBytes(&gridUniforms, length: MemoryLayout<Uniforms>.stride, index: 0)

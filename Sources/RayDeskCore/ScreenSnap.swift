@@ -19,7 +19,7 @@ public enum ScreenJoin: String, CaseIterable, Sendable {
     case hinge
 }
 
-/// Итог прилипания: поза экрана и сосед, к которому он прилип (`nil` — не прилип).
+/// Итог прилипания. Сосед отсутствует при свободном движении и при привязке к центру сетки.
 public struct SnapResult: Equatable, Sendable {
     public var pose: ScreenPose
     public var neighbor: Int?
@@ -77,9 +77,14 @@ public func attached(_ pose: ScreenPose, to neighbour: ScreenPose, on side: Scre
     }
 }
 
-private func translated(_ pose: ScreenPose, by offset: SIMD3<Double>) -> ScreenPose {
-    ScreenPose(center: pose.center + offset, right: pose.right, up: pose.up,
-               width: pose.width, aspect: pose.aspect)
+func translated(_ pose: ScreenPose, by offset: SIMD3<Double>) -> ScreenPose {
+    if offset == .zero { return pose }
+    return ScreenPose(center: pose.center + offset, right: pose.right, up: pose.up,
+                      width: pose.width, aspect: pose.aspect)
+}
+
+func gridPanel(_ pose: ScreenPose, from origin: SIMD3<Double>) -> ScreenPose {
+    ScreenPose(yaw: 0, pitch: 0, distance: length(pose.center - origin), width: pose.width, aspect: pose.aspect)
 }
 
 private func snapCandidates(_ pose: ScreenPose, to neighbour: ScreenPose, join: ScreenJoin, margin: Double) -> [ScreenPose] {
@@ -110,7 +115,7 @@ private func snapCandidates(_ pose: ScreenPose, to neighbour: ScreenPose, join: 
 
 /// Привязывает экран к соседу сбоку, сверху, снизу или по диагонали, выравнивая края и углы.
 /// Размеры перемещаемого экрана сохраняются. Выбирается ближайшая целевая поза по направлению
-/// на центр из начала координат; за пределами порога или при отключении поза не меняется.
+/// на центр от зрителя. За пределами порога или при отключении поза не меняется.
 /// - Parameters:
 ///   - pose: свободная поза перемещаемого экрана.
 ///   - index: индекс экрана в `screens`, исключаемый из поиска соседей.
@@ -119,20 +124,34 @@ private func snapCandidates(_ pose: ScreenPose, to neighbour: ScreenPose, join: 
 ///   - join: способ боковой стыковки; вертикальный стек сохраняет ориентацию соседа.
 ///   - margin: зазор по осям соседа в метрах; отрицательные и нечисловые значения заменяются нулём.
 ///   - enabled: разрешает автоматическое прилипание; по умолчанию включено.
+///   - gridOrigin: положение зрителя в метрах для привязки к свободному центру сетки.
+///     Порог проверяется по каждой оси. При `nil` доступны только стыки с соседями.
 public func snapped(_ pose: ScreenPose, index: Int, among screens: [ScreenPose], threshold: Double,
-                    join: ScreenJoin, margin: Double = 0, enabled: Bool = true) -> SnapResult {
+                    join: ScreenJoin, margin: Double = 0, enabled: Bool = true,
+                    gridOrigin: SIMD3<Double>? = nil) -> SnapResult {
     guard enabled, threshold.isFinite, threshold > 0 else { return SnapResult(pose: pose, neighbor: nil) }
+    if let origin = gridOrigin {
+        let delta = pose.center - origin
+        if delta.z < 0, atan2(abs(delta.x), -delta.z) < threshold, atan2(abs(delta.y), -delta.z) < threshold,
+           !screens.indices.contains(where: {
+               $0 != index && screens[$0].intersect(rayDirection: SIMD3(0, 0, -1), rayOrigin: origin) != nil
+           }) {
+            return SnapResult(pose: translated(gridPanel(pose, from: origin), by: origin), neighbor: nil)
+        }
+    }
+    let origin = gridOrigin ?? .zero
+    let localPose = translated(pose, by: -origin)
     let margin = margin.isFinite ? max(0, margin) : 0
     var best: (gap: Double, pose: ScreenPose, neighbor: Int)?
     for (other, neighbour) in screens.enumerated() where other != index {
-        for candidate in snapCandidates(pose, to: neighbour, join: join, margin: margin) {
-            let gap = acos(max(-1, min(1, dot(normalize(pose.center), normalize(candidate.center)))))
+        for candidate in snapCandidates(localPose, to: translated(neighbour, by: -origin), join: join, margin: margin) {
+            let gap = acos(max(-1, min(1, dot(normalize(localPose.center), normalize(candidate.center)))))
             guard gap < threshold, gap + 1e-10 < (best?.gap ?? .infinity) else { continue }
             best = (gap, candidate, other)
         }
     }
     guard let best else { return SnapResult(pose: pose, neighbor: nil) }
-    return SnapResult(pose: best.pose, neighbor: best.neighbor)
+    return SnapResult(pose: translated(best.pose, by: origin), neighbor: best.neighbor)
 }
 
 /// Поворачивает экран вокруг вертикали на `angle` (плюс — лицо экрана влево).
