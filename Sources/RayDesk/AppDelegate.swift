@@ -3163,8 +3163,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let viture, viture.poseMode == .callback {
             let counts = viture.takeCallbackCounts()
             log("VITURE callback: received=\(counts.received) processed=\(counts.processed) rejected=\(counts.rejected)")
+            log(String(format: "VITURE timing max: callbackGap=%.2fms imuGap=%.2fms delivery=%.2fms queue=%.2fms getter=%.2fms readWait=%.2fms superseded=%d inertial=%d rejectedIMU=%d",
+                       counts.maxCallbackGap * 1000, counts.maxIMUGap * 1000, counts.maxDelivery * 1000,
+                       counts.maxQueue * 1000, counts.maxGetter * 1000, counts.maxReadWait * 1000,
+                       counts.superseded, counts.inertialUpdates, counts.rejectedIMU))
         }
         if let state = renderer?.independentReprojection?.snapshot {
+            log(String(format: "ATW updates=%d blocked=%d noScene=%d sizeMismatch=%d retired=%d inFlight=%d maxUpdateGap=%.2fms",
+                       state.receivedUpdates, state.blockedUpdates, state.missingSceneUpdates, state.sizeMismatchUpdates,
+                       state.retiredUpdates, state.outstandingGPUCommands, state.maximumUpdateGap * 1000))
             log(String(format: "ATW presented=%d submitted=%d reused=%d dropped=%d errors=%d age=%.1fms maxAge=%.1fms maxGap=%.1fms uncoveredFrames=%d",
                        state.presented, state.submitted, state.reused, state.dropped, state.failed,
                        state.frameAge * 1000, state.maximumFrameAge * 1000, state.maximumPresentGap * 1000,

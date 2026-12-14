@@ -13,6 +13,7 @@ public struct RestPresentationController {
 
     private var detector = RestPoseStabilizer()
     private var restingSince: Double?
+    private var restingPosition: SIMD3<Double>?
     private static let unsynchronizedRestDwell = 0.15
 
     public init() {}
@@ -27,18 +28,24 @@ public struct RestPresentationController {
     ///   - stable: достоверен ли свежий трекинг; при `false` синхронизация включается.
     ///   - strength: сила сглаживания вне Adaptive VSync.
     ///   - tolerance: коэффициент порогов покоя в пределах `RestPoseStabilizer.toleranceRange`.
+    ///   - position: смещение сцены в метрах, ноль для режима без параллакса.
     /// - Returns: исходная прогнозная ориентация в Adaptive VSync либо результат выбранного сглаживания.
     public mutating func filter(_ orientation: simd_quatd, motion: simd_quatd, at time: Double,
                                 restSmoothing: Bool, adaptiveVSync: Bool, stable: Bool,
-                                strength: RestStabilizationStrength, tolerance: Double) -> simd_quatd {
+                                strength: RestStabilizationStrength, tolerance: Double,
+                                position: SIMD3<Double> = .zero) -> simd_quatd {
         let filtered = detector.filter(orientation, motion: motion, at: time,
                                        enabled: restSmoothing || adaptiveVSync, stable: stable,
                                        strength: strength, tolerance: tolerance)
         if adaptiveVSync, detector.isResting {
-            if restingSince == nil { restingSince = time }
+            if restingPosition.map({ length(position - $0) > 0.0015 }) ?? true {
+                restingSince = time
+                restingPosition = position
+            }
             displaySyncEnabled = time - (restingSince ?? time) < Self.unsynchronizedRestDwell
         } else {
             restingSince = nil
+            restingPosition = nil
             displaySyncEnabled = true
         }
         isSmoothing = !adaptiveVSync && restSmoothing && detector.isResting

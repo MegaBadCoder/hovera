@@ -21,6 +21,7 @@ public final class PresentationFramePacer: @unchecked Sendable {
     private let lock = NSLock()
     private var state = Snapshot()
     private var lastOrientation: simd_quatd?
+    private var lastPosition: SIMD3<Double>?
     private var lastMotionTime: Double?
     private var lastRenderStart: Double?
     private var lastDrainTime: Double?
@@ -29,7 +30,7 @@ public final class PresentationFramePacer: @unchecked Sendable {
     private static let sustainFrames = 30
     private static let cooldownSeconds = 3.0
     private static let maximumMotionAge = 0.1
-    private static let maximumSpeed = 0.35
+    private static let maximumSpeed = 0.025
     private static let maximumSpeedGrowth = 1.05
     private static let speedSmoothing = 0.2
 
@@ -48,7 +49,7 @@ public final class PresentationFramePacer: @unchecked Sendable {
 
     /// Обновляет разрешение пропуска по исходной ориентации и монотонному времени в секундах.
     /// При недостоверном трекинге отменяет запрос; прогнозная ориентация не изменяется.
-    public func updateMotion(_ orientation: simd_quatd, at time: Double, stable: Bool) {
+    public func updateMotion(_ orientation: simd_quatd, at time: Double, stable: Bool, position: SIMD3<Double> = .zero) {
         lock.lock()
         defer { lock.unlock() }
         let norm = simd_length(orientation.vector)
@@ -59,9 +60,10 @@ public final class PresentationFramePacer: @unchecked Sendable {
         let current = simd_quatd(vector: orientation.vector / norm)
         defer {
             lastOrientation = current
+            lastPosition = position
             lastMotionTime = time
         }
-        guard let previous = lastOrientation, let previousTime = lastMotionTime else { return }
+        guard let previous = lastOrientation, let previousTime = lastMotionTime, let lastPosition else { return }
         let dt = time - previousTime
         guard dt > 0.0005, dt < Self.maximumMotionAge else {
             invalidateMotion()
@@ -71,7 +73,9 @@ public final class PresentationFramePacer: @unchecked Sendable {
         let measured = 2 * atan2(simd_length(delta.imag), abs(delta.real)) / dt
         let prior = smoothedSpeed
         smoothedSpeed += (measured - smoothedSpeed) * Self.speedSmoothing
-        state.motionEligible = smoothedSpeed <= prior * Self.maximumSpeedGrowth && smoothedSpeed < Self.maximumSpeed
+        state.motionEligible = simd_length(position - lastPosition) < 0.02 * dt
+            && measured < Self.maximumSpeed && smoothedSpeed <= prior * Self.maximumSpeedGrowth
+            && smoothedSpeed < Self.maximumSpeed
         if !state.motionEligible { state.drainRequested = false }
     }
 
@@ -132,6 +136,7 @@ public final class PresentationFramePacer: @unchecked Sendable {
 
     private func invalidateMotion() {
         lastOrientation = nil
+        lastPosition = nil
         lastMotionTime = nil
         smoothedSpeed = 0
         state.motionEligible = false

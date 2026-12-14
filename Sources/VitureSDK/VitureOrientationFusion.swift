@@ -27,8 +27,10 @@ public struct VitureOrientationFusion: Sendable {
     private var bias = SIMD3<Double>.zero
     private var lastUpdate: Double?
     private var lastStableTime: Double?
+    private var lastStableRate: SIMD3<Double>?
     private var reference: Reference?
     private var alignment: simd_quatd?
+    private var correctionRate = 0.0
     private static let maximumSampleGap = 0.1
     private static let maximumTurnRate = 16.0
     private static let minimumGyroSpeed = 0.02
@@ -49,9 +51,11 @@ public struct VitureOrientationFusion: Sendable {
         orientation = nil
         lastUpdate = nil
         lastStableTime = nil
+        lastStableRate = nil
         lastOrientationTime = nil
         reference = nil
         alignment = nil
+        correctionRate = 0
     }
 
     /// Возвращает оставшийся допустимый горизонт предсказания в секундах.
@@ -89,15 +93,18 @@ public struct VitureOrientationFusion: Sendable {
         let rate = gyro.map { $0 - bias }
         if let pose, stable {
             if let lastStableTime, let orientation,
-               previousTime > lastStableTime || time - lastStableTime > Self.maximumSampleGap {
+               previousTime > lastStableTime || time - lastStableTime > Self.maximumSampleGap,
+               !consistentTurn(pose, rate: rate, from: previousTime, to: time) {
                 let expected = Self.advanced(orientation, rate: rate, duration: min(dt, Self.maximumRecoveryStep))
                 let difference = simd_normalize(expected * pose.inverse)
                 alignment = Self.angle(difference) > Self.immediateCorrection ? difference : nil
+                correctionRate = 0
             }
             let output = align(pose, dt: min(dt, Self.maximumRecoveryStep), rate: rate)
             orientation = output
             lastOrientationTime = time
             lastStableTime = time
+            lastStableRate = rate
             reference = Reference(pose: pose, output: output, time: time)
             return output
         }
@@ -136,6 +143,16 @@ public struct VitureOrientationFusion: Sendable {
         return output
     }
 
+    private func consistentTurn(_ pose: simd_quatd, rate: SIMD3<Double>?, from start: Double, to end: Double) -> Bool {
+        let dt = end - start
+        guard start == lastStableTime, dt <= Self.maximumGyroDuration, let reference,
+              let lastStableRate, let rate, length(rate - lastStableRate) < 0.2 else { return false }
+        let mean = (lastStableRate + rate) * 0.5
+        guard length(mean) >= Self.minimumGyroSpeed else { return false }
+        let expected = Self.advanced(reference.pose, rate: mean, duration: dt)
+        return Self.angle(expected * pose.inverse) < Self.immediateCorrection + 0.1 * length(mean) * dt
+    }
+
     private static func advanced(_ orientation: simd_quatd, rate: SIMD3<Double>?, duration: Double) -> simd_quatd {
         guard let rate, duration > 0 else { return orientation }
         let speed = length(rate)
@@ -166,9 +183,10 @@ public struct VitureOrientationFusion: Sendable {
             return pose
         }
         let speed = rate.map { length($0) } ?? 0
-        let limit = speed > 0.05
-            ? min(Self.maximumCorrectionRate, Self.movingCorrectionFraction * speed) : Self.maximumCorrectionRate
-        let fraction = min(1 - exp(-dt / Self.correctionTimeConstant), limit * dt / angle)
+        let rest = max(0, 1 - speed / 0.05)
+        let limit = min(Self.maximumCorrectionRate, Self.movingCorrectionFraction * speed + rest * rest)
+        correctionRate = min(limit, correctionRate + 4 * dt)
+        let fraction = min(1 - exp(-dt / Self.correctionTimeConstant), correctionRate * dt / angle)
         let correction = simd_slerp(alignment, simd_quatd(ix: 0, iy: 0, iz: 0, r: 1), fraction)
         self.alignment = correction
         return simd_normalize(correction * pose)

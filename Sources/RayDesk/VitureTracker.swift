@@ -79,14 +79,30 @@ final class VitureTracker {
     private let device: VitureDevice
     let poseMode: ViturePoseMode
     private let nativeToHost: (Double) -> Double
-    private var pendingCallback: (native: Double, host: Double)?
+    private var pendingCallback: (native: Double, host: Double, received: Double)?
     private var callbackScheduled = false
     private var callbackReady = false
     private var lastCallbackTimestamp = -Double.infinity
     private var callbackNotBefore = -Double.infinity
-    private var callbackCount = 0
-    private var processedCallbackCount = 0
-    private var rejectedCallbackCount = 0
+    struct CallbackMetrics {
+        var received = 0
+        var processed = 0
+        var rejected = 0
+        var superseded = 0
+        var inertialUpdates = 0
+        var rejectedIMU = 0
+        var maxCallbackGap = 0.0
+        var maxIMUGap = 0.0
+        var maxDelivery = 0.0
+        var maxQueue = 0.0
+        var maxGetter = 0.0
+        var maxReadWait = 0.0
+    }
+    private var metrics = CallbackMetrics()
+    private var previousCallback: Double?
+    private static let bridgeDelay = 0.010
+    private static let maximumInertialStep = 0.020
+    private static let maximumDeliveryAge = 0.025
     private let lock = NSLock()
     private var lastPose: ViturePose?
     private var lastSDKPose: ViturePose?
@@ -254,39 +270,46 @@ final class VitureTracker {
         guard !stopped else { return }
         guard timestamp.isFinite, host.isFinite, timestamp > lastCallbackTimestamp,
               host <= now + 0.005, host >= now - 0.25, host >= callbackNotBefore else {
-            rejectedCallbackCount += 1
+            metrics.rejected += 1
             return
         }
         lastCallbackTimestamp = timestamp
-        callbackCount += 1
-        pendingCallback = (timestamp, host)
+        metrics.received += 1
+        if let previousCallback { metrics.maxCallbackGap = max(metrics.maxCallbackGap, now - previousCallback) }
+        previousCallback = now
+        metrics.maxDelivery = max(metrics.maxDelivery, now - host)
+        pendingCallback = (timestamp, host, now)
         guard callbackReady, !callbackScheduled else { return }
         callbackScheduled = true
         pollQueue.async { [weak self] in self?.consumePoseClock() }
     }
 
     private func consumePoseClock() {
-        let sample = lock.withLock { () -> (native: Double, host: Double)? in
+        let sample = lock.withLock { () -> (native: Double, host: Double, received: Double)? in
             guard !stopped else { pendingCallback = nil; callbackScheduled = false; return nil }
             guard let sample = pendingCallback else { callbackScheduled = false; return nil }
             pendingCallback = nil
             return sample
         }
         guard let sample else { return }
+        let started = clock()
         let pose = device.nativePose(at: sample.native)
-        accept(pose, at: clock(), poseTime: sample.host)
+        let finished = clock()
+        accept(pose, at: finished, poseTime: sample.host)
         lock.lock()
-        processedCallbackCount += 1
+        metrics.processed += 1
+        metrics.maxQueue = max(metrics.maxQueue, started - sample.received)
+        metrics.maxGetter = max(metrics.maxGetter, finished - started)
         let again = !stopped && pendingCallback != nil
         if !again { callbackScheduled = false }
         lock.unlock()
         if again { pollQueue.async { [weak self] in self?.consumePoseClock() } }
     }
 
-    func takeCallbackCounts() -> (received: Int, processed: Int, rejected: Int) {
+    func takeCallbackCounts() -> CallbackMetrics {
         lock.withLock {
-            defer { callbackCount = 0; processedCallbackCount = 0; rejectedCallbackCount = 0 }
-            return (callbackCount, processedCallbackCount, rejectedCallbackCount)
+            defer { metrics = CallbackMetrics() }
+            return metrics
         }
     }
 
@@ -302,22 +325,25 @@ final class VitureTracker {
 
     func poseSample(predictTime: Double = 0, extrapolate: Bool = true, levelHorizon: Bool = true)
         -> (pose: ViturePose, predictionHorizon: Double, sampleTime: Double, maximumPredictionHorizon: Double,
-            angularVelocity: SIMD3<Double>?, positionTime: Double?)? {
+            angularVelocity: SIMD3<Double>?, positionTime: Double?, inertial: Bool)? {
+        let requested = clock()
         lock.lock()
         defer { lock.unlock() }
+        let now = clock()
+        metrics.maxReadWait = max(metrics.maxReadWait, now - requested)
         guard !stopped, var lastPose else { return nil }
         let level = simd_quatd(angle: levelHorizon ? horizonLevel.correction : 0, axis: SIMD3(0, 0, 1))
         lastPose.orientation = lastPose.orientation * level
-        let now = clock()
         let positionTime = usablePositionTime(at: now)
+        let inertial = poseMode == .callback && lastOutputTime > (lastPoseTime ?? .infinity) + Self.bridgeDelay
         guard usesExtrapolation, predictTime.isFinite, predictTime >= 0, let gyro = freshGyro(at: now) else {
-            return (lastPose, 0, lastOutputTime, 0, nil, positionTime)
+            return (lastPose, 0, lastOutputTime, 0, nil, positionTime, inertial)
         }
         let maximumHorizon = usesFusion ? min(0.05, max(0, fusion.remainingPredictionTime(at: now))) : 0.05
         let horizon = min(maximumHorizon, max(0, now - lastOutputTime) + predictTime)
         let rate = level.inverse.act(gyro - fusion.gyroBias)
-        if !extrapolate { return (lastPose, horizon, lastOutputTime, maximumHorizon, rate, positionTime) }
-        return (lastPose.extrapolated(by: horizon, rate: rate), horizon, lastOutputTime + horizon, maximumHorizon, rate, positionTime)
+        if !extrapolate { return (lastPose, horizon, lastOutputTime, maximumHorizon, rate, positionTime, inertial) }
+        return (lastPose.extrapolated(by: horizon, rate: rate), horizon, lastOutputTime + horizon, maximumHorizon, rate, positionTime, inertial)
     }
 
     /// Запускает опрос позы в отдельном потоке.
@@ -347,7 +373,7 @@ final class VitureTracker {
     private func freshGyro(at time: Double) -> SIMD3<Double>? {
         guard time - imuArrivalTime <= 0.1, let sample = imuSample else { return nil }
         let rate = VitureIMU.radiansPerSecond(VitureIMU.bodyAngularVelocity(sample.angularVelocity), unit: angularVelocityUnit)
-        guard rate.x.isFinite, rate.y.isFinite, rate.z.isFinite else { return nil }
+        guard length_squared(rate) <= 16 * 16 else { return nil }
         return rate
     }
 
@@ -386,6 +412,12 @@ final class VitureTracker {
             if let message { serviceQueue.async { log(message) } }
         }
         guard !stopped, connected else { return }
+        if poseMode == .callback,
+           (now - poseTime > Self.maximumDeliveryAge && pendingCallback != nil)
+            || lastOutputTime - poseTime > Self.maximumDeliveryAge {
+            metrics.superseded += 1
+            return
+        }
         let gyro = freshGyro(at: now)
         let speed = gyro.map { length($0 - fusion.gyroBias) } ?? 0
         lastSDKPose = pose
@@ -401,15 +433,17 @@ final class VitureTracker {
         }
         let stillForBias = gyroStillSince.map { now - $0 > 2 } ?? false
         let useFusion = usesFusion
-        let fused = fusion.update(pose: useFusion ? pose?.orientation : nil,
+        let fusionTime = useFusion ? max(lastOutputTime, poseTime) : poseTime
+        let aligned = pose?.extrapolated(by: fusionTime - poseTime, rate: gyro.map { $0 - fusion.gyroBias } ?? .zero)
+        let fused = fusion.update(pose: useFusion ? aligned?.orientation : nil,
                                   stable: useFusion && pose?.isStable == true,
-                                  gyro: gyro, time: now, still: stillForBias)
+                                  gyro: gyro, time: fusionTime, still: stillForBias)
         guard var result = pose ?? lastPose else { return }
         if pose == nil {
             result.isStable = false
         }
         let wasHolding = positionGuard.isHolding
-        result.position = positionGuard.update(pose?.position, stable: pose?.isStable == true, at: now,
+        result.position = positionGuard.update(pose?.position, stable: pose?.isStable == true, at: poseTime,
                                               head: pose?.orientation, angularSpeed: speed)
         if positionGuard.isHolding != wasHolding {
             message = positionGuard.isHolding
@@ -423,8 +457,8 @@ final class VitureTracker {
         horizonLevel.learningPaused = calibrating
         horizonLevel.observe(head: result.orientation, acceleration: gravity, speed: speed, at: now)
         if useFusion && !result.isStable, let time = fusion.lastOrientationTime {
-            lastOutputTime = time == now && pose != nil ? poseTime : time
-        } else if pose != nil { lastOutputTime = poseTime }
+            lastOutputTime = time
+        } else if pose != nil { lastOutputTime = fusionTime }
         if let previous = previousForRate {
             let dt = now - previous.time
             if dt > 1e-6, dt < 0.5 {
@@ -491,7 +525,7 @@ final class VitureTracker {
 
     private func usablePositionTime(at now: Double) -> Double? {
         guard !stopped, connected, !frozenPose.isFrozen, !positionGuard.isHolding, lastPose?.isStable == true,
-              let lastPoseTime, (-0.005..<0.15).contains(now - lastPoseTime) else { return nil }
+              let lastPoseTime, (-0.005..<0.05).contains(now - lastPoseTime) else { return nil }
         return lastPoseTime
     }
 
@@ -511,11 +545,27 @@ final class VitureTracker {
     }
 
     private func store(imu acceleration: SIMD3<Double>, angularVelocity: SIMD3<Double>, time: Double) {
+        let arrived = clock()
+        let host = poseMode == .callback ? nativeToHost(time) : arrived
         lock.withLock {
-            guard !stopped, connected, time.isFinite,
-                  imuSample.map({ time > $0.time }) ?? true else { return }
+            guard !stopped, connected else { return }
+            guard time.isFinite, imuSample.map({ time > $0.time }) ?? true,
+                  poseMode != .callback || (-0.005...Self.maximumDeliveryAge).contains(arrived - host) else {
+                metrics.rejectedIMU += 1
+                return
+            }
+            if imuArrivalTime.isFinite { metrics.maxIMUGap = max(metrics.maxIMUGap, arrived - imuArrivalTime) }
             imuSample = (acceleration, angularVelocity, time)
-            imuArrivalTime = clock()
+            imuArrivalTime = arrived
+            guard poseMode == .callback, let lastPoseTime, host - lastPoseTime > Self.bridgeDelay,
+                  host > lastOutputTime, host - lastOutputTime <= Self.maximumInertialStep, usesFusion,
+                  fusion.remainingPredictionTime(at: lastOutputTime) > 0,
+                  let gyro = freshGyro(at: arrived),
+                  let head = fusion.update(pose: nil, stable: false, gyro: gyro, time: host),
+                  let integrated = fusion.lastOrientationTime, integrated > lastOutputTime else { return }
+            lastPose?.orientation = head
+            lastOutputTime = integrated
+            metrics.inertialUpdates += 1
         }
     }
 
@@ -530,7 +580,8 @@ final class VitureTracker {
         pollQueue.async { [self] in
             let origin: ViturePose? = lock.withLock {
                 guard !stopped, connected, let pose = lastSDKPose, pose.isStable,
-                      let lastPoseTime, clock() - lastPoseTime < 0.15,
+                      let lastPoseTime, (-0.005..<0.05).contains(clock() - lastPoseTime),
+                      lastOutputTime - lastPoseTime <= Self.bridgeDelay,
                       pose.position.x.isFinite, pose.position.y.isFinite, pose.position.z.isFinite else { return nil }
                 return Self.origin(for: pose, centerYaw: centerYaw, calibration: calibration, horizon: horizonLevel.correction)
             }

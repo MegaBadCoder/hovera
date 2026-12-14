@@ -132,11 +132,7 @@ struct ViturePositionGuard {
     }
 
     private mutating func resume(_ position: SIMD3<Double>, at time: Double, head: simd_quatd? = nil) {
-        if history.isEmpty || jump != nil || length(position + offset - output) > motionAllowance(maximumSampleGap) {
-            offset = output - position
-        } else {
-            output = position + offset
-        }
+        offset = output - position
         isHolding = false
         jump = nil
         lastHead = head

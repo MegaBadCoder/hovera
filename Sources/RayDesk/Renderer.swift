@@ -83,7 +83,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     private(set) var restPhase: RestStabilizationPhase = .waiting
     private var worldLockStabilizer = OrientationStabilizer.worldLocked
-    private var worldLockPrediction = WorldLockPrediction()
+    private var worldLockPrediction = DisplayPrediction()
     private var restPresentation = RestPresentationController()
     private var adaptivePresentationClock = AdaptivePresentationClock()
     private var presentationPacer = PresentationFramePacer(refreshPeriod: 1 / 120)
@@ -371,7 +371,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         let presentTime = independentReprojection == nil ? presentation.presentTime(target: targetTime) : targetTime
         lastReprojectionApplied = false
         lastReprojectionAngle = 0
-        let external = externalPose?(presentTime)
+        let presentationState = worldLockedPresentation && externalPose != nil ? independentReprojection?.snapshot : nil
+        let sceneTarget = presentationState?.epoch == independentEpoch
+            ? presentationState?.sceneTarget(at: now, refreshPeriod: presentationRefreshPeriod, scanout: scanoutEnabled) : nil
+        let external = externalPose?(sceneTarget ?? presentTime)
         if externalPose != nil, external == nil { return }
         if usedExternalOrientation != (external != nil) { resetWorldLockSmoothing() }
         usedExternalOrientation = external != nil
@@ -457,7 +460,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         )
         var sceneHead = head
         if writingPool != nil, worldLockedPresentation, external != nil, let independentSource,
-           let state = independentReprojection?.snapshot, state.epoch == independentEpoch {
+           let state = presentationState, state.epoch == independentEpoch {
             sceneHead = state.sceneOrientation(at: now, refreshPeriod: presentationRefreshPeriod,
                                                scanout: scanoutEnabled, source: independentSource,
                                                calibration: calibration) ?? head
@@ -601,8 +604,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let trustedWorldRate = pose.bodyAngularVelocity.map { calibration.apply(toAngularVelocity: $0, head: pose.orientation) }
                 let predicted = worldLockPrediction.predict(motion, at: CACurrentMediaTime(),
                                                            sampleTime: pose.sampleTime, horizon: pose.horizon, smoothing: worldLockSmoothing,
-                                                           worldAngularVelocity: trustedWorldRate)
-                return (predicted, motion, pose.isStable, max(0, pose.maximumPredictionHorizon - pose.horizon))
+                                                           worldAngularVelocity: trustedWorldRate, viture: true)
+                return (predicted, motion, pose.isStable, pose.canPredictScanout ? max(0, pose.maximumPredictionHorizon - pose.horizon) : 0)
             }
             guard let pose = externalPose?(time) else { return (fallback, fallback, false, 0) }
             lastPredictionHorizon = pose.predictionHorizon
@@ -633,7 +636,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             let motion = sample.map { calibration.apply(to: $0.orientation) } ?? sceneHead
             _ = restPresentation.filter(motion, motion: motion, at: now, restSmoothing: restSmoothing,
                                         adaptiveVSync: true, stable: sample?.isStable == true,
-                                        strength: restStrength, tolerance: restTolerance)
+                                        strength: restStrength, tolerance: restTolerance,
+                                        position: externalSource ? currentHeadOffset : .zero)
         }
         let frameClock = adaptivePresentationClock
         let latePresentTime = adaptiveVSync
@@ -641,7 +645,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             : max(presentTime, now)
         let late = lateOrientation(at: latePresentTime, externalSource: externalSource, fallback: sceneHead)
         let framePacer = presentationPacer
-        framePacer.updateMotion(late.motion, at: now, stable: adaptiveVSync && late.stable)
+        framePacer.updateMotion(late.motion, at: now, stable: adaptiveVSync && late.stable,
+                                position: externalSource ? currentHeadOffset : .zero)
         if framePacer.consumeDrain(at: now) { return }
         guard let commandBuffer = queue.makeCommandBuffer() else { return }
         let predictedHead = late.orientation
@@ -657,7 +662,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         setFallbackDisplaySyncEnabled(adaptiveVSync ? restPresentation.displaySyncEnabled : originalDisplaySyncEnabled)
         let scanout = ScanoutPrediction(reference: lateHead, angularVelocity: worldLockPrediction.predictionAngularVelocity,
                                          duration: presentationRefreshPeriod, maximumAdditionalTime: late.scanoutBudget,
-                                         enabled: scanoutEnabled && late.stable, bottomToTop: scanoutBottomToTop)
+                                         enabled: scanoutEnabled && (late.stable || externalSource && late.scanoutBudget > 0),
+                                         bottomToTop: scanoutBottomToTop)
         let warp = RotationalReprojection(scene: sceneHead, displayTop: scanout.top, displayBottom: scanout.bottom, verticalFOV: Float(verticalFOV * .pi / 180),
                                          aspect: Float(target.displaySize.x) / Float(target.displaySize.y), overscan: target.overscan)
         do {
@@ -710,7 +716,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if invalidateResources { invalidateIndependentFrames() }
         else { independentEpoch += 1 }
         worldLockStabilizer = .worldLocked
-        worldLockPrediction = WorldLockPrediction()
+        worldLockPrediction = DisplayPrediction()
         restPresentation = RestPresentationController()
         adaptivePresentationClock = AdaptivePresentationClock()
         presentationPacer = PresentationFramePacer(refreshPeriod: presentationRefreshPeriod)
