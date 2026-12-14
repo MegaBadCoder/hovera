@@ -12,7 +12,7 @@ import RayDeskLocalization
 private let sceneDefaultsKey = "screens.v2"
 private let languageDefaultsKey = "appLanguage"
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var scene = SpatialScene(screens: SpatialScene.decode(UserDefaults.standard.data(forKey: sceneDefaultsKey), default: 2, aspect: 16.0 / 9.0))
     private let filter = OrientationFilter()
     private let hotkeys = Hotkeys()
@@ -386,8 +386,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                    target.pixelWidth, target.pixelHeight, target.refreshRate, result.rawValue))
     }
 
-    private func arrangeDisplays() {
-        guard slots.count == scene.screens.count, let glassesID = glassesScreen()?.displayID else { return }
+    @discardableResult
+    private func arrangeDisplays() -> Bool {
+        guard slots.count == scene.screens.count, let glassesID = glassesScreen()?.displayID else { return false }
         let mainBounds = macBounds
         let glassesBounds = CGDisplayBounds(glassesID)
         let sizes = slots.map(\.displayBounds.size)
@@ -404,17 +405,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         let current = origins.map { CGDisplayBounds($0.display).origin }
         let changed = zip(current, origins.map(\.origin)).filter { $0 != $1 }
-        guard !changed.isEmpty else { return }
+        guard !changed.isEmpty else { return true }
         for (was, now) in changed {
             log(String(format: "display origin %.0f,%.0f -> %.0f,%.0f", was.x, was.y, now.x, now.y))
         }
         var config: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&config) == .success else { return }
+        guard CGBeginDisplayConfiguration(&config) == .success else { return false }
         for target in origins {
-            CGConfigureDisplayOrigin(config, target.display, Int32(target.origin.x), Int32(target.origin.y))
+            guard CGConfigureDisplayOrigin(config, target.display, Int32(target.origin.x), Int32(target.origin.y)) == .success else {
+                CGCancelDisplayConfiguration(config)
+                return false
+            }
         }
         let status = CGCompleteDisplayConfiguration(config, .forAppOnly)
         log("arrange displays: \(status.rawValue), main now \(CGMainDisplayID())")
+        return status == .success
     }
 
     /// ⌃⌥⇧P: делает главным экран под взглядом — меню, Dock и новые окна уезжают в очки.
@@ -459,17 +464,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for slot in slots { startCapture(slot) }
     }
 
-    private func startCapture(_ slot: ScreenSlot) {
-        Task { @MainActor in
-            guard !terminating, slots.contains(where: { $0 === slot }) else { return }
-            do {
-                try await slot.start()
-                guard slots.contains(where: { $0 === slot }) else { return }
-                log("capture started: screen \(slot.index + 1)")
-            } catch {
-                guard slots.contains(where: { $0 === slot }) else { return }
-                log(String(format: t(.alertCaptureFailed), slot.index + 1, "\(error)"))
-            }
+    private func startCapture(_ slot: ScreenSlot, selecting resolution: VirtualResolution? = nil) {
+        guard !terminating else { return }
+        let index = slot.index
+        var cursor = resolution == nil ? nil : virtualCursorLocation()
+        slot.start(selecting: resolution) { [weak self] in
+            guard let self, arrangeDisplays() else { throw VirtualScreen.ModeError.rejected }
+            if let cursor { restoreVirtualCursor(cursor) }
+            cursor = nil
+        } failed: { [weak self] target in
+            self?.signal(String(format: t(.signalResolutionFailed), index + 1, target.dimensions),
+                         symbol: "exclamationmark.triangle")
         }
     }
 
@@ -865,7 +870,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         useLightGlassesMode()
         if let family = displayFamily {
             if let calibrationFamily, calibrationFamily != family { transition(to: .waiting) }
-            for slot in slots { slot.virtualScreen.updateRefreshRate(family: family) }
+            for slot in slots {
+                slot.invalidateDisplayID()
+                let updated = slot.virtualScreen.updateRefreshRate(family: family)
+                let needsRecovery = !slot.isConfiguring && !slot.hasLiveCapture
+                if renderer != nil && (updated || needsRecovery) { startCapture(slot) }
+            }
             if let renderer, calibrationFamily != family { restoreViewCalibration(renderer, family: family) }
         }
         fitWindowToGlasses()
@@ -940,7 +950,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         transition(to: SessionReadiness(display: displayFamily, rayNeo: imu?.hasFreshSamples == true,
                                        viture: viture?.hasUsablePose == true, external: state?.external == true,
                                        presentationAge: age, expected: scene.screens.count,
-                                       live: slots.filter(\.hasLiveCapture).count))
+                                       live: slots.filter { $0.hasLiveCapture || (readiness.isReady && $0.switchingResolution) }.count))
     }
 
     private func suspendPanels() {
@@ -1089,6 +1099,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setFocusSelection(true)
     }
 
+    private func virtualCursorLocation() -> (index: Int, uv: SIMD2<Double>)? {
+        guard let point = CGEvent(source: nil)?.location, let index = screenIndex(at: point),
+              let uv = RayDeskCore.uv(of: point, in: bounds(of: index)) else { return nil }
+        return (index, uv)
+    }
+
+    private func restoreVirtualCursor(_ cursor: (index: Int, uv: SIMD2<Double>)) {
+        guard slots.indices.contains(cursor.index) else { return }
+        let restored = globalPoint(uv: cursor.uv, in: bounds(of: cursor.index))
+        CGWarpMouseCursorPosition(restored)
+        mouseTap?.noteCursorMoved(to: restored)
+    }
+
     @objc private func swapScreensByGaze() {
         guard canEditPanels, renderer != nil, mouseTap?.isDraggingScreen != true, !isSelectingFocus,
               scene.focus == nil, renderer?.meditation.isActive != true else { NSSound.beep(); return }
@@ -1099,22 +1122,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             arrangeDisplays()
         }
         let source = scene.swapSource
-        let point = CGEvent(source: nil)?.location
-        let cursorScreen = point.flatMap { screenIndex(at: $0) }
+        let cursor = virtualCursorLocation()
         guard scene.selectSwapTarget(target) else { return }
-        let cursorUV: SIMD2<Double>? = point.flatMap { point in
-            guard let cursorScreen else { return nil }
-            let rect = bounds(of: cursorScreen)
-            guard rect.width > 0, rect.height > 0 else { return nil }
-            return SIMD2(Double((point.x - rect.minX) / rect.width), Double((point.y - rect.minY) / rect.height))
-        }
         saveScene()
         arrangeDisplays()
-        if let cursorScreen, let cursorUV {
-            let restored = globalPoint(uv: cursorUV, in: bounds(of: cursorScreen))
-            CGWarpMouseCursorPosition(restored)
-            mouseTap?.noteCursorMoved(to: restored)
-        }
+        if let cursor { restoreVirtualCursor(cursor) }
         updatePointerTargets(head: head)
         log("swapped screens \((source ?? target) + 1) and \(target + 1)")
     }
@@ -2738,6 +2750,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
+        case #selector(chooseResolution): return canSelectResolution(item.tag)
         case #selector(addScreen): return canEditPanels && slots.count < scene.maxScreens
         case #selector(removeScreen): return canRemovePanel
         case #selector(toggleMacScreenOff): return readiness.isReady || macScreenOff
@@ -2747,8 +2760,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func canSelectResolution(_ index: Int) -> Bool {
+        slots.indices.contains(index) && (canEditPanels || readiness == .capturing) &&
+            !slots.contains(where: \.switchingResolution) && mouseTap?.isDraggingScreen != true
+    }
+
+    @objc private func chooseResolution(_ sender: NSMenuItem) {
+        guard canSelectResolution(sender.tag), let raw = sender.representedObject as? String,
+              let target = VirtualResolution(rawValue: raw), refreshScreenAccess() else { return }
+        let slot = slots[sender.tag]
+        if slot.resolution == target, slot.hasLiveCapture, slot.virtualScreen.isActive(target, on: slot.displayID) {
+            target.save(for: slot.index)
+            return
+        }
+        startCapture(slot, selecting: target)
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let order = scene.screens.indices.sorted { scene.screens[$0].yaw > scene.screens[$1].yaw }
+        for (position, index) in order.enumerated() {
+            let resolution = slots.indices.contains(index) ? slots[index].resolution : VirtualResolution.saved(for: index)
+            var name = String(format: t(.resolutionScreen), index + 1)
+            if order.count > 1 {
+                if position == 0 { name += " " + t(.resolutionLeft) }
+                else if position == order.count - 1 { name += " " + t(.resolutionRight) }
+                else if order.count == 3 { name += " " + t(.resolutionCenter) }
+            }
+            menu.addItem(submenu("\(name) · \(resolution.percent)% · \(resolution.dimensions)") { choices in
+                for mode in VirtualResolution.allCases {
+                    if mode == .spacious { choices.addItem(.separator()) }
+                    let item = menuItem(mode.title, #selector(chooseResolution))
+                    item.tag = index
+                    item.representedObject = mode.rawValue
+                    item.state = mode == resolution ? .on : .off
+                    choices.addItem(item)
+                }
+            })
+        }
+    }
+
     private func screensMenu() -> NSMenuItem {
         submenu(t(.menuScreens)) { screens in
+            screens.addItem(submenu(t(.menuResolution)) { menu in
+                menu.delegate = self
+                menuNeedsUpdate(menu)
+            })
             screens.addItem(menuItem(t(.menuPlaceHere), #selector(placeHere)))
             screens.addItem(menuItem(t(.menuGrab), #selector(toggleGrab)))
             let macOff = menuItem(t(.menuMacScreenOff), #selector(toggleMacScreenOff))

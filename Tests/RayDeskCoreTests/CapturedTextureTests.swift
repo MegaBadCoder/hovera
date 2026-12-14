@@ -33,3 +33,27 @@ import Testing
         #expect(contents.prepare(device: device, cache: textureCache, command: following) != nil)
     }
 }
+
+@Test(arguments: [VirtualResolution.tv, .large, .reading, .retina])
+func captureKeepsHiDPIBackingPixels(mode: VirtualResolution) throws {
+    let device = try #require(MTLCreateSystemDefaultDevice())
+    let command = try #require(device.makeCommandQueue()?.makeCommandBuffer())
+    var cache: CVMetalTextureCache?
+    try #require(CVMetalTextureCacheCreate(nil, nil, device, nil, &cache) == kCVReturnSuccess)
+    var buffer: CVPixelBuffer?
+    let attributes = [kCVPixelBufferMetalCompatibilityKey: true,
+                      kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+    try #require(CVPixelBufferCreate(nil, mode.pixelWidth, mode.pixelHeight, kCVPixelFormatType_32BGRA,
+                                     attributes, &buffer) == kCVReturnSuccess)
+    let contents = CapturedTexture(capture: DisplayCapture(initialFrame: buffer))
+    let textureCache = try #require(cache)
+    let upload = try #require(contents.prepare(device: device, cache: textureCache, command: command))
+    #expect(upload.texture.width == mode.width * 2)
+    #expect(upload.texture.height == mode.height * 2)
+    contents.commit(upload)
+    withExtendedLifetime(upload) {
+        command.commit()
+        command.waitUntilCompleted()
+    }
+    #expect(command.status == .completed)
+}

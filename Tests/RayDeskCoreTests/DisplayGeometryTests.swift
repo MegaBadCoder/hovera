@@ -96,3 +96,66 @@ private func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
         }
     }
 }
+
+@Test(arguments: [960, 1280, 1440])
+func singleScaledScreenAvoidsOverlapWithViture(width: Int) {
+    let main = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let size = CGSize(width: width, height: width * 9 / 16)
+    let glasses = CGSize(width: 1920, height: 1200)
+    let result = arrangeDisplays(screenYaws: [0], screenSizes: [size], main: main, glasses: glasses)
+    let rect = CGRect(origin: result.glasses, size: glasses)
+    #expect(!overlaps(rect, main))
+    #expect(rect.maxX == result.screens[0].x)
+    #expect(rect.maxY > result.screens[0].y)
+}
+
+@Suite struct MixedResolutionCursorTests {
+    private let center = CGRect(x: -960, y: -1080, width: 1920, height: 1080)
+    private let left = CGRect(x: -2560, y: -900, width: 1600, height: 900)
+    private let right = CGRect(x: 960, y: -720, width: 1280, height: 720)
+    private let mac = CGRect(x: -756, y: 0, width: 1512, height: 982)
+    private let glasses = CGRect(x: -4480, y: -900, width: 1920, height: 1200)
+
+    private func move(_ previous: CGPoint, _ proposed: CGPoint, dx: CGFloat, dy: CGFloat = 0) -> CGPoint? {
+        remappedCursor(previous: previous, proposed: proposed, delta: CGVector(dx: dx, dy: dy),
+                       panels: [right, left, center], main: mac, glasses: glasses, preferredPanel: nil)
+    }
+
+    @Test func crossingEitherWayKeepsRelativeHeightAndHorizontalTravel() {
+        let middle = CGPoint(x: 957, y: -540)
+        let side = CGPoint(x: 963, y: -360)
+        #expect(move(middle, CGPoint(x: side.x, y: middle.y), dx: 6) == side)
+        #expect(move(side, CGPoint(x: middle.x, y: side.y), dx: -6) == middle)
+        let bottom = CGPoint(x: 959, y: -1)
+        #expect(move(bottom, CGPoint(x: 962, y: -1), dx: 3) == CGPoint(x: 962, y: -1))
+    }
+
+    @Test func pushingPastExposedEdgesOfTallerPanelReachesBothNeighbors() {
+        let atLeft = CGPoint(x: center.minX, y: -972)
+        let atRight = CGPoint(x: center.maxX - 1, y: -972)
+        #expect(move(CGPoint(x: center.minX + 1, y: -972), atLeft, dx: -1) == nil)
+        #expect(move(atLeft, atLeft, dx: -3) == CGPoint(x: left.maxX - 1, y: -810))
+        #expect(move(atRight, atRight, dx: 3) == CGPoint(x: right.minX, y: -648))
+        #expect(move(atLeft, atLeft, dx: 3) == nil)
+        #expect(move(atRight, atRight, dx: 0, dy: -3) == nil)
+    }
+
+    @Test func sameHeightNeedsNoCorrectionEvenAtTheEdge() {
+        let neighbor = center.offsetBy(dx: center.width, dy: 0)
+        let edge = CGPoint(x: center.maxX - 1, y: -540)
+        for proposed in [edge, CGPoint(x: neighbor.minX + 3, y: -540)] {
+            let result = remappedCursor(previous: edge, proposed: proposed, delta: CGVector(dx: 4, dy: 0),
+                                        panels: [center, neighbor], main: mac, glasses: glasses, preferredPanel: nil)
+            #expect(result == nil)
+        }
+    }
+
+    @Test func macAndGlassesTakePrecedenceAndOuterEdgeHasNoNeighbor() {
+        let atBottom = CGPoint(x: 0, y: -1)
+        #expect(move(atBottom, CGPoint(x: 0, y: 3), dx: 0, dy: 4) == CGPoint(x: 0, y: 1))
+        let beforeGlasses = CGPoint(x: left.minX, y: -400)
+        #expect(move(beforeGlasses, CGPoint(x: glasses.maxX - 3, y: -400), dx: -3) == beforeGlasses)
+        let outer = CGPoint(x: right.maxX - 1, y: -400)
+        #expect(move(outer, outer, dx: 3) == nil)
+    }
+}

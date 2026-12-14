@@ -19,8 +19,8 @@ public func uv(of point: CGPoint, in bounds: CGRect) -> SIMD2<Double>? {
 ///
 /// Виртуальные экраны выстраиваются в ряд над `main` слева направо по убыванию
 /// `screenYaws`, вплотную друг к другу, по центру над `main`. Дисплей очков
-/// ставится слева от самого левого экрана, по его верхнему краю: нижний край `main`
-/// остаётся свободным, и Dock не уезжает на дисплей очков.
+/// ставится слева от ряда по верхней границе первой панели. Если ряд уже основного
+/// дисплея, очки при необходимости сдвигаются вверх, чтобы не перекрывать его.
 ///
 /// - Parameters:
 ///   - screenYaws: yaw каждого экрана (радианы), в исходном порядке.
@@ -40,7 +40,8 @@ public func arrangeDisplays(screenYaws: [Double], screenSizes: [CGSize], main: C
         x += size.width
     }
     let leftmost = origins[order[0]]
-    let glassesOrigin = CGPoint(x: (leftmost.x - glasses.width).rounded(), y: leftmost.y)
+    let glassesY = leftmost.x > main.minX ? min(leftmost.y, main.minY - glasses.height) : leftmost.y
+    let glassesOrigin = CGPoint(x: (leftmost.x - glasses.width).rounded(), y: glassesY)
     return (origins, glassesOrigin)
 }
 
@@ -56,9 +57,9 @@ public func fencedCursor(previous: CGPoint, proposed: CGPoint, main: CGRect, gla
 /// Куда на самом деле поставить курсор после движения мыши.
 ///
 /// Раскладка дисплеев macOS не совпадает с тем, что пользователь видит в пространстве,
-/// поэтому переходы между панелями и экраном Mac делаются пропорционально ширине, а
-/// на дисплей очков курсор не пускается. Боковые переходы панель↔панель и обычные
-/// движения не трогаются.
+/// поэтому при переходе между панелью и Mac сохраняется относительная координата по
+/// ширине, а между соседними панелями разной высоты — по высоте. На дисплей очков
+/// курсор не пускается.
 ///
 /// - Parameters:
 ///   - previous: где курсор был до события, глобальные точки.
@@ -76,9 +77,20 @@ public func remappedCursor(previous: CGPoint, proposed: CGPoint, delta: CGVector
     }
     if let panel = panels.first(where: { $0.contains(previous) }) {
         let atBottom = previous.y >= panel.maxY - 1 && delta.dy > 0 && panel.contains(proposed)
-        guard main.contains(proposed) || atBottom else { return nil }
-        let u = (previous.x - panel.minX) / panel.width
-        return CGPoint(x: main.minX + u * main.width, y: main.minY + 1)
+        if main.contains(proposed) || atBottom {
+            let u = (previous.x - panel.minX) / panel.width
+            return CGPoint(x: main.minX + u * main.width, y: main.minY + 1)
+        }
+        let right = proposed.x >= panel.maxX ||
+            (delta.dx > 0 && previous.x >= panel.maxX - 1 && proposed.x >= panel.maxX - 1)
+        let left = proposed.x < panel.minX ||
+            (delta.dx < 0 && previous.x < panel.minX + 1 && proposed.x <= panel.minX)
+        guard right || left, let neighbor = panels.first(where: {
+            !$0.isEmpty && $0.maxY == panel.maxY && (right ? $0.minX == panel.maxX : $0.maxX == panel.minX)
+        }), neighbor.height != panel.height, neighbor.contains(proposed) || panel.contains(proposed) else { return nil }
+        let v = (previous.y - panel.minY) / panel.height
+        let x = neighbor.contains(proposed) ? proposed.x : (right ? neighbor.minX : neighbor.maxX - 1)
+        return CGPoint(x: x, y: min(neighbor.maxY - 1, neighbor.minY + v * neighbor.height))
     }
     if main.contains(previous) {
         let enteredPanel = panels.firstIndex(where: { $0.contains(proposed) })

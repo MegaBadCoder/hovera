@@ -24,6 +24,15 @@ public enum UIString: CaseIterable {
     case mouseTapRunning
 
     case menuScreens
+    case menuResolution
+    case resolutionScreen
+    case resolutionLeft
+    case resolutionCenter
+    case resolutionRight
+    case resolutionDefault
+    case resolutionTV
+    case resolutionSpace
+    case signalResolutionFailed
     case menuFocusZoom
     case menuSwapScreen
     case focusSelectionHint
@@ -318,6 +327,15 @@ public enum UIString: CaseIterable {
         case .mouseTapRunning: "⌃⌥ + тащить — двигать экран, ⌃⌥ + скролл — ближе/дальше"
 
         case .menuScreens: "Экраны"
+        case .menuResolution: "Разрешение и масштаб"
+        case .resolutionScreen: "Экран %d"
+        case .resolutionLeft: "слева"
+        case .resolutionCenter: "по центру"
+        case .resolutionRight: "справа"
+        case .resolutionDefault: "По умолчанию"
+        case .resolutionTV: "Телевизор"
+        case .resolutionSpace: "Больше места"
+        case .signalResolutionFailed: "Экран %d. Не удалось включить %@"
         case .menuFocusZoom: "Увеличить точку / вернуть раскладку   ⌃⌥Z"
         case .menuSwapScreen: "Выбрать экран / обменять взглядом   ⌃⌥S"
         case .focusSelectionHint: "Кликните точку на виртуальном экране для увеличения. Control Option Z — отмена."
@@ -603,6 +621,15 @@ public enum UIString: CaseIterable {
         case .mouseTapRunning: "⌃⌥ + drag — move a screen, ⌃⌥ + scroll — closer / further"
 
         case .menuScreens: "Screens"
+        case .menuResolution: "Resolution & Scale"
+        case .resolutionScreen: "Screen %d"
+        case .resolutionLeft: "left"
+        case .resolutionCenter: "center"
+        case .resolutionRight: "right"
+        case .resolutionDefault: "Default"
+        case .resolutionTV: "TV"
+        case .resolutionSpace: "More space"
+        case .signalResolutionFailed: "Screen %d. Could not enable %@"
         case .menuFocusZoom: "Zoom into a point / restore layout   ⌃⌥Z"
         case .menuSwapScreen: "Select screen / swap by gaze   ⌃⌥S"
         case .focusSelectionHint: "Click a point on a virtual screen to zoom in. Control Option Z cancels."

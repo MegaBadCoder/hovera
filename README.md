@@ -26,7 +26,7 @@ The 1:56 demo shows the view rendered for the glasses. [Download the MP4 (13.5 M
 - A compass (the glasses' magnetometer) keeps "forward" from drifting. It remembers the field separately for each gaze direction, so its orientation-dependent error does not push screens around.
 - A compass indicator in the menu bar shows tracking state and changed magnetic fields; calibration and camera status appear in the app menu.
 - Horizon grid and manual view calibration.
-- Crisp text: virtual monitors run at 1920×1080 without HiDPI, and the picture is scaled down to the glasses' pixels with a bicubic filter plus light sharpening.
+- Preview 16 adds per-monitor scaling under Screens → Resolution & Scale. The default is 1920×1080 at 100%. HiDPI options let you enlarge the interface while keeping the panel in place. [Modes and limitations (Russian)](docs/tasks/preview-screen-resolution.md).
 - Screens pinned to the wall using the MacBook camera: Hovera learns the shape of the glasses on your face once (menu "Learn the glasses shape", turn your head for 20 seconds), then finds them in each frame and moves the picture with your head. Face points come from the MediaPipe face landmark model converted to CoreML; head rotation comes from the gyroscope, so tracking holds even where the face is no longer visible. Menu items "Head position from the glasses" and "Guided camera calibration".
 - Background motion detection checks whether the MacBook camera moved before applying camera-based position and heading corrections; it can be toggled in the Camera menu.
 - Adjustable picture stabilization (off, weak, medium or strong).

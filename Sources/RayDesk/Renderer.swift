@@ -493,7 +493,8 @@ final class Renderer: NSObject, MTKViewDelegate {
             let borderAlpha: Float = moving ? 1.0 : (!showsScreenBorders ? 0 : (cursorScreen == i ? 0.6 : 0.25))
             var uniforms = Uniforms(
                 mvp: projection * sceneView.panels * model,
-                border: SIMD4((selectedForSwap ? 10 : 3) / Float(texture.width), (selectedForSwap ? 10 : 3) / Float(texture.height), borderAlpha, screenOpacity),
+                border: SIMD4((selectedForSwap ? 10 : 3) / Float(slot.resolution.width),
+                              (selectedForSwap ? 10 : 3) / Float(slot.resolution.height), borderAlpha, screenOpacity),
                 textStyle: SIMD4(screenTextMode == .original ? 0 : 1, screenTextMode == .softDimmed ? 1 : 0, 0, 0)
             )
             encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: 0)

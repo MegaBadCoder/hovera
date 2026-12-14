@@ -79,6 +79,7 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         let displayID: CGDirectDisplayID
         let width: Int
         let height: Int
+        let verifyFirstFrame: Bool
     }
 
     private static let firstFrameTimeout: Duration = .seconds(8)
@@ -111,10 +112,10 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         lock.withLock { lastArrival.map { CACurrentMediaTime() - $0 } }
     }
 
-    /// Запускает захват дисплея с указанным размером в пикселях. Ожидает запуска потока,
-    /// включая автоматические повторы после ошибок, либо вызова `stop()` или отмены задачи.
-    func start(displayID: CGDirectDisplayID, width: Int, height: Int) async throws {
-        let request = Request(displayID: displayID, width: width, height: height)
+    /// Запускает захват с заданным размером в пикселях. При проверке режима ждёт полный
+    /// кадр заданного размера и сообщает о первой ошибке запуска, иначе повторяет запуск.
+    func start(displayID: CGDirectDisplayID, width: Int, height: Int, verifyFirstFrame: Bool = false) async throws {
+        let request = Request(displayID: displayID, width: width, height: height, verifyFirstFrame: verifyFirstFrame)
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 let previous = lock.withLock { () -> SCStream? in
@@ -135,6 +136,16 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
             self.stop(requestID: request.id)
         }
         try Task.checkCancellation()
+        if verifyFirstFrame {
+            let confirmed = lock.withLock {
+                guard self.request?.id == request.id, recovery.isLive, let latest else { return false }
+                return CVPixelBufferGetWidth(latest) == width && CVPixelBufferGetHeight(latest) == height
+            }
+            guard confirmed else {
+                stop(requestID: request.id)
+                throw CaptureError.unconfirmedFrame
+            }
+        }
     }
 
     func stop() {
@@ -241,7 +252,7 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         lock.withLock {
             guard recovery.acceptsEvents(from: attempt) else { return false }
             startup = nil
-            finishStart()
+            if request?.verifyFirstFrame != true { finishStart() }
             return true
         }
     }
@@ -249,6 +260,9 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     private func handleFailure(_ attempt: UUID, because failure: CaptureRecovery.Failure, error: Error) {
         let result = lock.withLock { () -> (SCStream?, CGDirectDisplayID)? in
             guard let request, let delay = recovery.fail(attempt, because: failure) else { return nil }
+            if request.verifyFirstFrame && started != nil {
+                return (stopLocked(), request.displayID)
+            }
             let previous = retireAttempt()
             pendingRetry = Task.detached { [weak self] in
                 do {
@@ -303,5 +317,5 @@ final class DisplayCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         handleFailure(attempt, because: .streamError, error: error)
     }
 
-    enum CaptureError: Error { case displayNotFound, firstFrameTimeout, accessDenied }
+    enum CaptureError: Error { case displayNotFound, firstFrameTimeout, accessDenied, unconfirmedFrame }
 }
