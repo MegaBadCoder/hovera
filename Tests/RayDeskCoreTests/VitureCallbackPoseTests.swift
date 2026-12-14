@@ -160,6 +160,13 @@ extension VitureIntegrationTests {
             let count = sdk.symbol("test_native_calls", as: (@convention(c) () -> Int32).self)()
             tracker.poll()
             #expect(sdk.symbol("test_native_calls", as: (@convention(c) () -> Int32).self)() == count)
+            tracker.usesExtrapolation = true
+            sdk.symbol("test_emit_imu", as: (@convention(c) (Float, Double) -> Void).self)(1, 1099.997)
+            let source = ReprojectionPoseSource.viture(tracker, clock: { 99.998 }, useIMUPrediction: true)
+            let sample = try #require(source.sample(100.015))
+            #expect(abs(try #require(sample.angularVelocityTime) - 99.997) < 1e-9)
+            #expect(abs(try #require(sample.sampleTime) - 99.990) < 1e-9)
+            #expect(abs(sample.horizon - 0.025) < 1e-9)
         }
 
         @Test func callbackRejectsWrongClockAndStopsAcceptingAfterClose() throws {

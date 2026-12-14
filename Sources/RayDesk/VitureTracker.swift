@@ -162,6 +162,7 @@ final class VitureTracker {
 
     private let angularVelocityUnit = VitureIMU.AngularVelocityUnit(rawValue: UserDefaults.standard.string(forKey: "vitureIMUAngularUnit") ?? "radians") ?? .radians
     private var imuArrivalTime = -Double.infinity
+    private var imuHostTime = -Double.infinity
     private var imuSample: (acceleration: SIMD3<Double>, angularVelocity: SIMD3<Double>, time: Double)?
 
     /// Последний сырой IMU-отсчёт: ускорение и угловая скорость, как их отдал SDK.
@@ -323,9 +324,9 @@ final class VitureTracker {
 
     var horizonCorrection: Double { lock.withLock { horizonLevel.correction } }
 
-    func poseSample(predictTime: Double = 0, extrapolate: Bool = true, levelHorizon: Bool = true)
+    func poseSample(predictTime: Double = 0, extrapolate: Bool = true, levelHorizon: Bool = true, targetTime: Double? = nil)
         -> (pose: ViturePose, predictionHorizon: Double, sampleTime: Double, maximumPredictionHorizon: Double,
-            angularVelocity: SIMD3<Double>?, positionTime: Double?, inertial: Bool)? {
+            angularVelocity: SIMD3<Double>?, positionTime: Double?, inertial: Bool, angularVelocityTime: Double?)? {
         let requested = clock()
         lock.lock()
         defer { lock.unlock() }
@@ -337,13 +338,14 @@ final class VitureTracker {
         let positionTime = usablePositionTime(at: now)
         let inertial = poseMode == .callback && lastOutputTime > (lastPoseTime ?? .infinity) + Self.bridgeDelay
         guard usesExtrapolation, predictTime.isFinite, predictTime >= 0, let gyro = freshGyro(at: now) else {
-            return (lastPose, 0, lastOutputTime, 0, nil, positionTime, inertial)
+            return (lastPose, 0, lastOutputTime, 0, nil, positionTime, inertial, nil)
         }
         let maximumHorizon = usesFusion ? min(0.05, max(0, fusion.remainingPredictionTime(at: now))) : 0.05
-        let horizon = min(maximumHorizon, max(0, now - lastOutputTime) + predictTime)
+        let target = targetTime.map { max(now, $0) } ?? (now + predictTime)
+        let horizon = min(maximumHorizon, max(0, target - lastOutputTime))
         let rate = level.inverse.act(gyro - fusion.gyroBias)
-        if !extrapolate { return (lastPose, horizon, lastOutputTime, maximumHorizon, rate, positionTime, inertial) }
-        return (lastPose.extrapolated(by: horizon, rate: rate), horizon, lastOutputTime + horizon, maximumHorizon, rate, positionTime, inertial)
+        if !extrapolate { return (lastPose, horizon, lastOutputTime, maximumHorizon, rate, positionTime, inertial, imuHostTime) }
+        return (lastPose.extrapolated(by: horizon, rate: rate), horizon, lastOutputTime + horizon, maximumHorizon, rate, positionTime, inertial, imuHostTime)
     }
 
     /// Запускает опрос позы в отдельном потоке.
@@ -557,6 +559,7 @@ final class VitureTracker {
             if imuArrivalTime.isFinite { metrics.maxIMUGap = max(metrics.maxIMUGap, arrived - imuArrivalTime) }
             imuSample = (acceleration, angularVelocity, time)
             imuArrivalTime = arrived
+            imuHostTime = host
             guard poseMode == .callback, let lastPoseTime, host - lastPoseTime > Self.bridgeDelay,
                   host > lastOutputTime, host - lastOutputTime <= Self.maximumInertialStep, usesFusion,
                   fusion.remainingPredictionTime(at: lastOutputTime) > 0,

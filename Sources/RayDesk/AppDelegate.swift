@@ -612,8 +612,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let viture { renderer?.independentSource = .viture(viture) }
         renderer?.externalPose = { [weak self] presentTime in
             guard let self, let viture = self.viture else { return nil }
-            let predictTime = max(0, min(0.05, presentTime - CACurrentMediaTime()))
-            guard let sample = viture.poseSample(predictTime: predictTime) else { return nil }
+            guard let sample = viture.poseSample(targetTime: presentTime) else { return nil }
             let enabled = usesSixDofPosition
             if viturePosition.enabled != enabled {
                 renderer?.resetHeadPosition()
@@ -772,7 +771,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if viture != nil {
             installViturePose()
         }
-        try renderer.startIndependentReprojection(view: view, framesPerSecond: screen.maximumFramesPerSecond)
+        try renderer.startIndependentReprojection(view: view, framesPerSecond: screen.maximumFramesPerSecond,
+                                                  family: displayFamily)
         presentationRate = screen.maximumFramesPerSecond
         log("independent reprojection: started at \(screen.maximumFramesPerSecond) Hz")
         restartFrameLink()
@@ -915,7 +915,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 || frameLinkDisplay != screen.displayID else { return }
         transition(to: .presenting)
         do {
-            try renderer.startIndependentReprojection(view: view, framesPerSecond: screen.maximumFramesPerSecond)
+            try renderer.startIndependentReprojection(view: view, framesPerSecond: screen.maximumFramesPerSecond,
+                                                      family: displayFamily)
             presentationRate = screen.maximumFramesPerSecond
         } catch {
             log("presentation restart failed: \(error)")
@@ -3168,7 +3169,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                        counts.maxQueue * 1000, counts.maxGetter * 1000, counts.maxReadWait * 1000,
                        counts.superseded, counts.inertialUpdates, counts.rejectedIMU))
         }
-        if let state = renderer?.independentReprojection?.snapshot {
+        if let presenter = renderer?.independentReprojection {
+            let state = presenter.snapshot
+            let interval = presenter.takeCadence()
+            log(String(format: "ATW cadence latency=%.0f presented=%d dropped=%d lateCPU=%d gaps=%d maxGap=%.2fms turnFrames=%d turnDrops=%d turnGaps=%d turnResidualMax=%.2fms estimatedAngleMax=%.3fdeg",
+                       state.preferredFrameLatency, interval.presented, interval.dropped, interval.lateSubmissions,
+                       interval.longGaps, interval.maximumGap * 1000, interval.turns, interval.turnDrops,
+                       interval.turnLongGaps, interval.maximumTurnResidual * 1000, interval.maximumTurnAngle * 180 / .pi))
             log(String(format: "ATW updates=%d blocked=%d noScene=%d sizeMismatch=%d retired=%d inFlight=%d maxUpdateGap=%.2fms",
                        state.receivedUpdates, state.blockedUpdates, state.missingSceneUpdates, state.sizeMismatchUpdates,
                        state.retiredUpdates, state.outstandingGPUCommands, state.maximumUpdateGap * 1000))

@@ -262,7 +262,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         presentationPacer = PresentationFramePacer(refreshPeriod: presentationRefreshPeriod)
     }
 
-    func startIndependentReprojection(view: MTKView, framesPerSecond: Int) throws {
+    func startIndependentReprojection(view: MTKView, framesPerSecond: Int, family: GlassesDisplayFamily?) throws {
         stopIndependentReprojection()
         let displayID = view.window?.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
         let reportedRate = displayID.flatMap { CGDisplayCopyDisplayMode($0.uint32Value)?.refreshRate } ?? 0
@@ -276,7 +276,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         view.isPaused = true
         view.enableSetNeedsDisplay = false
         independentReprojection = presenter
-        presenter.start(layer: layer, framesPerSecond: Int(actualRate.rounded()), refreshPeriod: presentationRefreshPeriod)
+        presenter.start(layer: layer, framesPerSecond: Int(actualRate.rounded()), refreshPeriod: presentationRefreshPeriod,
+                        family: family)
     }
 
     func stopIndependentReprojection() {
@@ -604,7 +605,8 @@ final class Renderer: NSObject, MTKViewDelegate {
                 let trustedWorldRate = pose.bodyAngularVelocity.map { calibration.apply(toAngularVelocity: $0, head: pose.orientation) }
                 let predicted = worldLockPrediction.predict(motion, at: CACurrentMediaTime(),
                                                            sampleTime: pose.sampleTime, horizon: pose.horizon, smoothing: worldLockSmoothing,
-                                                           worldAngularVelocity: trustedWorldRate, viture: true)
+                                                           worldAngularVelocity: trustedWorldRate, viture: true,
+                                                           angularVelocityTime: pose.angularVelocityTime)
                 return (predicted, motion, pose.isStable, pose.canPredictScanout ? max(0, pose.maximumPredictionHorizon - pose.horizon) : 0)
             }
             guard let pose = externalPose?(time) else { return (fallback, fallback, false, 0) }

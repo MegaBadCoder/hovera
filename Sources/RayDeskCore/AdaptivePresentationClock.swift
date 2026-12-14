@@ -1,9 +1,13 @@
 /// Измеряет задержку представления отдельно для синхронного и несинхронного вывода.
 public final class AdaptivePresentationClock: Sendable {
-    private let synchronizedClock = PresentationClock()
-    private let immediateClock = PresentationClock()
+    private let synchronizedClock: PresentationClock
+    private let immediateClock: PresentationClock
 
-    public init() {}
+    /// При заданном периоде дисплея в секундах отбрасывает одиночные выбросы задержки показа.
+    public init(refreshPeriod: Double? = nil) {
+        synchronizedClock = PresentationClock(refreshPeriod: refreshPeriod)
+        immediateClock = PresentationClock(refreshPeriod: refreshPeriod)
+    }
 
     /// Возвращает ожидаемое время представления в монотонных секундах.
     /// - Parameters:

@@ -7,7 +7,7 @@ struct DisplayPrediction {
     private var shown: simd_quatd?
     private var readTime: Double?
     private var sourceTime: Double?
-    private var lastRate: SIMD3<Double>?
+    private var lastRate: (value: SIMD3<Double>, time: Double)?
     private var recentSpeed = 0.0
     private var acceleration = SIMD3<Double>.zero
     private var correction: simd_quatd?
@@ -15,7 +15,8 @@ struct DisplayPrediction {
     private(set) var predictionAngularVelocity = SIMD3<Double>.zero
 
     mutating func predict(_ head: simd_quatd, at now: Double, sampleTime: Double?, horizon: Double,
-                          smoothing: Bool, worldAngularVelocity rate: SIMD3<Double>?, viture: Bool = false) -> simd_quatd {
+                          smoothing: Bool, worldAngularVelocity rate: SIMD3<Double>?, viture: Bool = false,
+                          angularVelocityTime: Double? = nil) -> simd_quatd {
         guard viture, let time = sampleTime else {
             let output = predictor.predict(head, at: now, sampleTime: sampleTime, horizon: horizon,
                                            smoothing: smoothing, worldAngularVelocity: rate)
@@ -34,8 +35,11 @@ struct DisplayPrediction {
             predictionAngularVelocity = .zero
             return shown ?? head
         }
-        if holding || dt >= 0.1 || dt < 0 { predictor = WorldLockPrediction() }
-        let velocity = turnRate(rate, dt: dt, horizon: horizon)
+        if holding || dt >= 0.1 || dt < 0 {
+            predictor = WorldLockPrediction()
+            lastRate = nil
+        }
+        let velocity = turnRate(rate, at: angularVelocityTime ?? time, poseTime: time, horizon: horizon)
         var output = predictor.predict(head, at: now, sampleTime: time, horizon: horizon,
                                        smoothing: smoothing, worldAngularVelocity: velocity)
         predictionAngularVelocity = predictor.predictionAngularVelocity
@@ -59,24 +63,30 @@ struct DisplayPrediction {
         return output
     }
 
-    private mutating func turnRate(_ rate: SIMD3<Double>?, dt: Double, horizon: Double) -> SIMD3<Double>? {
-        guard let rate, length_squared(rate).isFinite else {
+    private mutating func turnRate(_ rate: SIMD3<Double>?, at time: Double, poseTime: Double,
+                                   horizon: Double) -> SIMD3<Double>? {
+        guard let rate, length_squared(rate).isFinite, time.isFinite else {
             lastRate = nil
             recentSpeed = 0
             acceleration = .zero
             return nil
         }
-        defer { lastRate = rate }
-        guard let lastRate, (0.003...0.025).contains(dt) else {
+        let dt = time - (lastRate?.time ?? time)
+        guard let previous = lastRate, (0...0.05).contains(dt) else {
+            lastRate = (rate, time)
             recentSpeed = length(rate)
             acceleration = .zero
             return rate
         }
-        recentSpeed = max(length(rate), recentSpeed * exp(-dt / 0.06))
-        let measured = (rate - lastRate) / dt
-        let bounded = measured * min(1, 20 * 20 / max(1, length_squared(measured)))
-        acceleration += (bounded - acceleration) * (1 - exp(-dt / 0.016))
+        if dt >= 0.0005 {
+            lastRate = (rate, time)
+            recentSpeed = max(length(rate), recentSpeed * exp(-dt / 0.06))
+            let measured = (rate - previous.value) / dt
+            let bounded = measured * min(1, 20 / max(1, length(measured)))
+            acceleration += (bounded - acceleration) * (1 - exp(-dt / 0.016))
+        }
         let confidence = min(1, recentSpeed / 0.2)
-        return rate + acceleration * (0.5 * min(horizon, 0.035) * confidence)
+        let midpoint = 0.5 * min(horizon, 0.035) + min(0.005, max(-0.005, poseTime - time))
+        return rate + acceleration * (midpoint * confidence)
     }
 }

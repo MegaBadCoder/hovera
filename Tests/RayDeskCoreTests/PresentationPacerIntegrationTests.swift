@@ -59,8 +59,15 @@ import RayDeskCore
         layer.maximumDrawableCount = 3
         let presenter = try AsyncReprojection(device: device, pixelFormat: layer.pixelFormat)
         presenter.start(layer: layer, framesPerSecond: 60)
+        #expect(presenter.snapshot.preferredFrameLatency == 2)
         #expect(layer.maximumDrawableCount == 2)
         presenter.stop()
+        #expect(layer.maximumDrawableCount == 3)
+        let viture = try AsyncReprojection(device: device, pixelFormat: layer.pixelFormat)
+        viture.start(layer: layer, framesPerSecond: 120, family: .viture)
+        #expect(viture.snapshot.preferredFrameLatency == 1)
+        #expect(layer.maximumDrawableCount == 2)
+        viture.stop()
         #expect(layer.maximumDrawableCount == 3)
     }
 
