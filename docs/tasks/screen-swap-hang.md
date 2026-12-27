@@ -10,7 +10,7 @@
 
 Непрерывный sample PID18622 поймал зависание в AppDelegate.swapScreensByGaze, строка886: NSSound.play → AVAudioPlayer → AudioQueueStart → CoreAudio AudioDeviceStart → HALB_IOThread.StartAndWaitForState → mutex wait. Это звук выбора первой панели, до сохранения и размещения дисплеев. Стек не подтверждает гипотезу о зависании CGCompleteDisplayConfiguration.
 
-Локальные материалы: `/Users/v/projects/hovera/analysis/screen-swap-hang-2026-11-16/exchange-repro.sample.txt` и журнал RayDesk. В Git они не включаются.
+Файл `analysis/screen-swap-hang-2026-11-16/exchange-repro.sample.txt` и журнал RayDesk хранятся локально.
 
 ## Change
 

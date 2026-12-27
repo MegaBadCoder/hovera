@@ -26,7 +26,7 @@ The 1:56 demo shows the view rendered for the glasses. [Download the MP4 (13.5 M
 - A compass (the glasses' magnetometer) keeps "forward" from drifting. It remembers the field separately for each gaze direction, so its orientation-dependent error does not push screens around.
 - A compass indicator in the menu bar shows tracking state and changed magnetic fields; calibration and camera status appear in the app menu.
 - Horizon grid and manual view calibration.
-- Preview 16 adds per-monitor scaling under Screens → Resolution & Scale. The default is 1920×1080 at 100%. HiDPI options let you enlarge the interface while keeping the panel in place. [Modes and limitations (Russian)](docs/tasks/preview-screen-resolution.md).
+- Set the scale of each monitor under Screens → Resolution & Scale. The default is 1920×1080 at 100%. HiDPI options let you enlarge the interface while keeping the panel in place. [Modes and limitations (Russian)](docs/tasks/preview-screen-resolution.md).
 - Screens pinned to the wall using the MacBook camera: Hovera learns the shape of the glasses on your face once (menu "Learn the glasses shape", turn your head for 20 seconds), then finds them in each frame and moves the picture with your head. Face points come from the MediaPipe face landmark model converted to CoreML; head rotation comes from the gyroscope, so tracking holds even where the face is no longer visible. Menu items "Head position from the glasses" and "Guided camera calibration".
 - Background motion detection checks whether the MacBook camera moved before applying camera-based position and heading corrections; it can be toggled in the Camera menu.
 - Adjustable picture stabilization (off, weak, medium or strong).
@@ -45,7 +45,9 @@ Virtual monitors run at 120 Hz. The official SDK supplies head tracking and, whe
 
 ## Download
 
-Grab `Hovera-0.4.0-macOS-arm64.zip` from [Hovera 0.4.0](https://github.com/MegaBadCoder/hovera/releases/tag/v0.4.0), unzip it and move `RayDesk.app` to Applications. The release bundle includes the VITURE runtime libraries. SHA-256 checksums are attached to the release.
+[Download Hovera 0.4.3 for Apple Silicon](https://github.com/MegaBadCoder/hovera/releases/download/v0.4.3/Hovera-0.4.3-macOS-arm64.zip) · [Release notes and SHA-256](https://github.com/MegaBadCoder/hovera/releases/tag/v0.4.3)
+
+Quit any running copy of Hovera, Hovera Preview, RayDesk or SpaceWalker. Unzip the archive, move `Hovera.app` to Applications and open it. The VITURE libraries are included. If you used Preview, grant permissions separately to Hovera from its menu bar icon.
 
 The app is not notarized yet. If macOS blocks the first launch, open it once, then use System Settings → Privacy & Security → "Open Anyway".
 
@@ -107,7 +109,7 @@ The **Picture** menu keeps these controls separate:
 - **Scanout compensation** predicts different orientations for the top and bottom of the display. The experimental default is top-to-bottom over one refresh period: 8.33 ms at 120 Hz. Actual optical scanout timing and direction have not been measured. The additional prediction stays within the tracker horizon; a saturated horizon can disable this correction.
 - **Stillness threshold** changes the detector tolerance, not the filter strength. The optional sphere indicator shows the actual detector state.
 
-Scanout compensation can be compared on/off in the same session. These controls do not guarantee complete elimination of heartbeat shake. [Release notes](docs/releases/0.4.0.md).
+Scanout compensation can be compared on/off in the same session. These controls do not guarantee complete elimination of heartbeat shake. [Scanout in Hovera 0.4.0](docs/releases/0.4.0.md).
 
 ## Gyro scale calibration (RayNeo)
 
